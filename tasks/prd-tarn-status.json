@@ -29,10 +29,12 @@
     {
       "id": "EP-003",
       "title": "Evidence and visibility",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "stories_total": 3,
-      "stories_done": 0
+      "stories_done": 3,
+      "stories_in_review": 0,
+      "stories_blocked": 0
     },
     {
       "id": "EP-004",
@@ -228,41 +230,41 @@
       "id": "US-013",
       "title": "API catalog",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-002"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14T19:00:00.000Z",
+      "completed_at": "2026-12-14T18:42:05.000Z",
+      "reviewed_at": "2026-12-14T18:42:05.000Z"
     },
     {
       "id": "US-014",
       "title": "Record compilations",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-009",
         "US-013"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14T19:00:00.000Z",
+      "completed_at": "2026-12-14T18:42:05.000Z",
+      "reviewed_at": "2026-12-14T18:42:05.000Z"
     },
     {
       "id": "US-015",
       "title": "Status and explain",
       "epic": "EP-003",
-      "status": "TODO",
+      "status": "DONE",
       "priority": "P0",
       "blocked_by": [
         "US-014"
       ],
-      "started_at": null,
-      "completed_at": null,
-      "reviewed_at": null
+      "started_at": "2026-12-14T19:00:00.000Z",
+      "completed_at": "2026-12-14T18:42:05.000Z",
+      "reviewed_at": "2026-12-14T18:42:05.000Z"
     },
     {
       "id": "US-016",
