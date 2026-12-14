@@ -26,6 +26,9 @@ pub fn value(raw: &str) -> String {
                 '\n' => q.push_str("\\n"),
                 '\r' => q.push_str("\\r"),
                 '\t' => q.push_str("\\t"),
+                // TOON defines no other escape; a raw control character
+                // would reach the terminal as a command sequence.
+                c if c.is_control() => q.push(char::REPLACEMENT_CHARACTER),
                 c => q.push(c),
             }
         }
@@ -72,5 +75,6 @@ mod tests {
         assert_eq!(value("true"), "\"true\"");
         assert_eq!(value("C:\\x"), "\"C:\\\\x\"");
         assert_eq!(value("plain text"), "plain text");
+        assert_eq!(value("a\u{1b}[2Jb"), "\"a\u{FFFD}[2Jb\"");
     }
 }

@@ -177,3 +177,21 @@ fn wrapper_that_cannot_be_found_is_an_error() {
         r.stdout
     );
 }
+
+/// A repository's `.cargo/config.toml` is untrusted: its values must not
+/// reach the terminal as control sequences.
+#[test]
+fn control_characters_in_config_values_never_reach_the_terminal() {
+    let sb = Sandbox::new("dr-escape");
+    sb.write_cargo_config("[build]\ntarget-dir = \"C:/x\\u001b]0;pwned\\u0007\\u001b[2J\"\n");
+    let r = sb.run(&["doctor"]);
+    assert!(r.stdout.contains("shared-build-dir"), "{}", r.stdout);
+    assert!(
+        !r.stdout.chars().any(|c| c.is_control() && c != '\n'),
+        "raw control characters on stdout: {:?}",
+        r.stdout
+    );
+    // JSON keeps the exact value, escaped by the JSON encoder.
+    let j = sb.run(&["doctor", "--json"]);
+    assert!(j.stdout.contains("\\u001b"), "{}", j.stdout);
+}

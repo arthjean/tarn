@@ -155,6 +155,21 @@ pub fn shell_quote(arg: &str) -> String {
     }
 }
 
+/// Replace control characters other than newline and tab, so that text taken
+/// from untrusted files (a repository's Cargo config) never reaches the
+/// terminal as a command sequence. JSON output keeps exact values.
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Render a command result and return the exit code.
 pub fn emit(ctx: &Ctx, result: Result<Outcome, TarnError>) -> Exit {
     let stdout = std::io::stdout();
@@ -180,7 +195,7 @@ pub fn emit(ctx: &Ctx, result: Result<Outcome, TarnError>) -> Exit {
                 if let Some(next) = &err.next {
                     msg.push_str(&format!("next: {next}\n"));
                 }
-                let _ = std::io::stderr().write_all(msg.as_bytes());
+                let _ = std::io::stderr().write_all(sanitize(&msg).as_bytes());
                 return Exit::Failure;
             }
         }
@@ -247,7 +262,7 @@ fn render_text(ctx: &Ctx, outcome: &Outcome) -> String {
         lines.truncate(TEXT_LINE_CAP - 1);
         lines.push(format!("next: {}", ctx.rerun_with_all()));
     }
-    let mut text = lines.join("\n");
+    let mut text = sanitize(&lines.join("\n"));
     text.push('\n');
     text
 }
