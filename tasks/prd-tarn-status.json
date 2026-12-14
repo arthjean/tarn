@@ -200,12 +200,12 @@
       "id": "US-011",
       "title": "Prove clone replacement on Linux",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P1",
       "blocked_by": [
         "US-010"
       ],
-      "started_at": null,
+      "started_at": "2026-12-14T15:34:41.000Z",
       "completed_at": null,
       "reviewed_at": null
     },

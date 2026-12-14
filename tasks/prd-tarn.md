@@ -384,10 +384,9 @@ This epic tests the high-risk assumptions before any code depends on them. Each 
 **Dependencies:** Blocked by US-010
 
 **Acceptance Criteria:**
-- [ ] Given the US-010 replacement procedure on btrfs or XFS, when `cargo build -v` runs again, then every unit prints `Fresh`
-- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
-- [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for Linux
-
+- [x] Given the US-010 replacement procedure on btrfs or XFS, when `cargo build -v` runs again, then every unit prints `Fresh` (Changelog, US-011 entry: 569 of 569 on btrfs; the procedure is written out there)
+- [x] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop (0 bytes)
+- [x] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for Linux (no unit rebuilt, so A3 is marked true for Linux)
 
 ---
 
@@ -773,3 +772,9 @@ Every macOS-specific story, gathered at the end of the plan on 2026-12-14 at the
   - Closure units in the build-dir (units created by the build, before `cargo check` ran), matched by package name: 661 = 468 library, 28 proc-macro, 84 build-script compile, 73 build-script run, 8 binary. Missing from the arguments: 206 = 60 library, 2 proc-macro, 84 build-script compile, 52 build-script run, 8 binary. Name matching over-counts, because a package compiled for both host and target has two units.
   - Exact unit graph, rebuilt from the `--extern` edges of every call in the cold build: the binary's target-side closure holds 434 units (libraries plus the proc-macro units themselves), and all 434 are named. Missing: the 21 host-only units that proc-macros depend on, and 128 of the 149 build-script units of closure packages (79 compile units, none named; 70 run units, 21 named through `-L native=`).
   - `cargo check` against `cargo build` in the same worktree: no unit is compiled by both (504 and 605 compiled units, disjoint). They share 42 units that one compiles and the other names in its arguments: 20 libraries, 3 proc-macros and 19 build-script run directories.
+- 2026-12-14: US-011 report. Verdict **A3 true on Linux**: after every `.rlib` and `.rmeta` file of a Paneflow build-dir is replaced by a same-bytes reflink clone with preserved mtime and permissions, `cargo build -v` prints `Fresh` for all 569 units and compiles nothing; 10 reflink clones of a 1 GiB file lower free space by 0 bytes.
+  - Setup: WSL 2 on the primary machine, Ubuntu 26.04, kernel `6.18.58.1-microsoft-standard-WSL2`, `btrfs-progs v6.17.1`; an 80 GB btrfs file system on a loop device backed by a file in the distribution's ext4 disk, 4096-byte blocks. Paneflow at `f5c81cb` copied onto it; `cargo 1.100.0 (3acc79c0c 2026-11-05)`; default dev profile, `-j 8`, build-dir and target-dir on the btrfs volume; cold build 3 min 45 s.
+  - Replacement procedure (the same one US-010 will run on a Dev Drive): for each `.rlib` and `.rmeta` file larger than 3 KiB under the build-dir, hash it, copy it into a store directory named by its hash unless already there (`cp --reflink=always --preserve=all`), reflink-clone the store object to `<file>.tarn-tmp`, check the bytes with `cmp`, copy the original's mode (`chmod --reference`) and mtime (`touch -r`), then rename over the original. 1,245 files were replaced.
+  - Freshness: `cargo build -v` printed `Fresh` 569 times before the replacement and 569 times after it, with no `Compiling` line.
+  - Free space (`df -B1` after `sync` and `btrfs filesystem sync`): writing the 1 GiB source lowered it by 1,073,741,824 bytes; 10 reflink clones lowered it by 0 bytes; a control full copy (`cp --reflink=never`) lowered it by 1,073,741,824 bytes. Accounted bytes for the 11 files (1 GiB, counted once per distinct content) match the real drop exactly, inside the 5-point bound. `btrfs filesystem du` agrees: 12,884,901,888 bytes total, 1,073,741,824 exclusive.
+  - The run whose mtime is not preserved is a US-010 criterion only; it was not run on Linux.
