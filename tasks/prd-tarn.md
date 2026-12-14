@@ -346,10 +346,10 @@ The PRD Changelog records each verdict.
 - [ ] Given two Paneflow worktrees at one commit built with `trim-paths = "all"` into separate build-dirs, when compared, then the report gives the share of eligible bytes (files at least one cluster in size under `out/`) with identical BLAKE3 for registry and git dependencies
 - [ ] Given the same pair, when compared, then the report gives that share for workspace members
 - [ ] Given the same pair built without `trim-paths`, when compared, then the report gives both shares again
-- [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (`docs/spikes/us-008-a5.md`: 7.68 GB baseline, 4.12 GB with the A5 settings)
+- [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (`docs/spikes/us-008-a5.md`: 7.68 GB baseline, 4.12 GB with the A5 settings)
 - [ ] Given cargo 1.101 is not yet released, when the spike runs, then the report names the beta or nightly toolchain used
 - [ ] Given the workspace-member share is below 20%, when the verdict is written, then A1 is marked false
-- [x] Given the debug settings shrink the build-dir by less than 20%, when the verdict is written, then A5 is marked false (applied: -46%, so A5 is marked true)
+- [x] Given the debug settings shrink the build-dir by less than 20%, when the verdict is written, then A5 is marked false (applied: -46%, so A5 is marked true)
 
 #### US-009: Prove dependency liveness from rustc arguments
 **Description:** As the tarn author, I want to confirm that rustc arguments name every dependency unit directory so that GC can trust them as liveness evidence.
