@@ -161,7 +161,7 @@
       "started_at": "2026-12-14T14:40:40.531Z",
       "completed_at": null,
       "reviewed_at": null,
-      "progress_note": "A5 measured true (docs/spikes/us-008-a5.md); A1 criteria remain, needing a cargo 1.101 beta or nightly."
+      "progress_note": "A5 measured true (PRD Changelog, 2026-12-14); A1 criteria remain, needing a cargo 1.101 beta or nightly."
     },
     {
       "id": "US-009",

@@ -145,7 +145,7 @@ The epics ship in that order: isolation first, then evidence and collection, whi
 
   Cargo's shared storage relies on the first claim (`shared_storage.rs:162-182`), but only behind a nightly flag.
 - **A4:** Rust 1.101, the first stable with `trim-paths`, ships around 2026-12-24 on the six-week cadence after 1.100. Until then, deduplicating workspace crates is expected to find little.
-- **A5** (validated true on 2026-12-14, US-008, `docs/spikes/us-008-a5.md`: build-dir -46% on Paneflow): reducing debuginfo (`debug = "line-tables-only"` for members, `debug = false` for dependencies) shrinks a debug build-dir by at least 20%. US-008 measures it, and US-007 offers the debug settings only if A5 holds.
+- **A5** (validated true on 2026-12-14, US-008, raw numbers in the Changelog: build-dir -46% on Paneflow): reducing debuginfo (`debug = "line-tables-only"` for members, `debug = false` for dependencies) shrinks a debug build-dir by at least 20%. US-008 measures it, and US-007 offers the debug settings only if A5 holds.
 - **A6:** Codex reads skills from `~/.codex/skills` (or `$CODEX_HOME/skills`), and other agents from `~/.agents/skills`. Inferred from the directories present on the machine.
 - **A7:** these defaults are tunable starting points, not evidence-derived optima:
 
@@ -327,14 +327,12 @@ After this epic, every worktree builds in its own build directory through the ta
 
 ### EP-002: Validation spikes
 
-This epic tests the high-risk assumptions before any code depends on them. Each story ends in a report under `docs/spikes/` that holds the raw numbers, the exact toolchain version and a verdict. The fixture is the Paneflow workspace (`C:\dev\paneflow`, 30+ crates), so the numbers come from a real agent workload.
+This epic tests the high-risk assumptions before any code depends on them. Each story ends in a report: an entry in this PRD's Changelog that holds the setup, the raw numbers, the exact toolchain version and a verdict. No report lives in a separate file (RULES.md R6.3). The fixture is the Paneflow workspace (`C:\dev\paneflow`, 30+ crates), so the numbers come from a real agent workload.
 
-**Definition of Done:** `docs/spikes/` holds five reports, and each states a true or false verdict:
+**Definition of Done:** the Changelog holds five reports, and each states a true or false verdict:
 - A1 and A5 (US-008);
 - A2 (US-009);
 - A3 on Windows (US-010), Linux (US-011) and macOS (US-012).
-
-The PRD Changelog records each verdict.
 
 #### US-008: Measure identical bytes and debuginfo savings
 **Description:** As the tarn author, I want to measure how many build-dir bytes are identical across two worktrees so that dedup is built only if it pays.
@@ -346,7 +344,7 @@ The PRD Changelog records each verdict.
 - [ ] Given two Paneflow worktrees at one commit built with `trim-paths = "all"` into separate build-dirs, when compared, then the report gives the share of eligible bytes (files at least one cluster in size under `out/`) with identical BLAKE3 for registry and git dependencies
 - [ ] Given the same pair, when compared, then the report gives that share for workspace members
 - [ ] Given the same pair built without `trim-paths`, when compared, then the report gives both shares again
-- [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (`docs/spikes/us-008-a5.md`: 7.68 GB baseline, 4.12 GB with the A5 settings)
+- [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (Changelog, 2026-12-14 A5 entry: 7.68 GB baseline, 4.12 GB with the A5 settings)
 - [ ] Given cargo 1.101 is not yet released, when the spike runs, then the report names the beta or nightly toolchain used
 - [ ] Given the workspace-member share is below 20%, when the verdict is written, then A1 is marked false
 - [x] Given the debug settings shrink the build-dir by less than 20%, when the verdict is written, then A5 is marked false (applied: -46%, so A5 is marked true)
@@ -707,7 +705,19 @@ After this epic, an agent can script any read-only question in one call, and age
   - US-007: trim-paths gating, `--no-trim-paths`, `--keep-debuginfo` and kept user keys are implemented and tested. The three A5-dependent criteria stay open until US-008 sets `A5_DEBUGINFO_VERDICT` in `src/init.rs`.
   - Doctor findings beyond the PRD list: `wrapper-missing`, `foreign-wrapper` (warnings), `cargo-config-invalid` (error), `cargo-version-unknown` (warning).
 - 2026-12-14: A5 measured ahead of the rest of US-008, with the owner's approval, to unblock US-007:
-  - Verdict A5 true: Paneflow's debug build-dir went from 7.68 GB to 4.12 GB (-46%) and its target-dir from 0.94 GB to 0.38 GB (-60%), cargo 1.100.0, one cold build per variant (`docs/spikes/us-008-a5.md`). `tarn init` now writes both debug settings, with the trade-off named in its preview.
+  - Verdict A5 true: Paneflow's debug build-dir went from 7.68 GB to 4.12 GB (-46%) and its target-dir from 0.94 GB to 0.38 GB (-60%), cargo 1.100.0, one cold build per variant. `tarn init` now writes both debug settings, with the trade-off named in its preview.
+  - Setup: Paneflow at commit `f5c81cb706f6eb31a7b58963dc3ecef8f216c9df`, extracted with `git archive` (its untracked prebuilt native libraries copied in, as its build scripts require); `cargo 1.100.0 (3acc79c0c 2026-11-05)`, pinned by Paneflow's `rust-toolchain.toml`; Windows 11, x86_64-pc-windows-msvc, NTFS, 16 logical CPUs. Each variant ran `cargo build --locked --offline` from a cold build-dir, with its own `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`. The A5 variant added `--config 'profile.dev.debug="line-tables-only"'` and `--config 'profile.dev.package."*".debug=false'`. Neither Paneflow nor `~/.cargo/config.toml` was modified. Sizes are `du -sb` apparent sizes.
+  - Raw numbers:
+
+    | Measure | Baseline (bytes) | A5 (bytes) | Change |
+    |---|---:|---:|---:|
+    | build-dir total | 7,678,558,941 | 4,123,525,092 | -46.3% |
+    | build-dir `debug/build` | 4,537,695,864 | 2,480,623,235 | -45.3% |
+    | build-dir `debug/incremental` | 2,962,960,619 | 1,465,001,115 | -50.6% |
+    | target-dir total | 942,059,947 | 375,159,187 | -60.2% |
+    | build time (s) | 139 | 112 | -19.4% |
+
+  - Limits: one cold build per variant. Incremental directories grow with repeated builds, so the long-run saving may differ; the share should hold because debuginfo dominates both the `build` and `incremental` trees.
   - US-008 stays in progress: the A1 criteria (identical bytes with and without `trim-paths`) need a cargo 1.101 beta or nightly.
   - Definition corrected: `{workspace-path-hash}` expands to two directory levels, so a managed build-dir sits two levels under `<tarn root>/build/`. Found through an intermittent test failure (two worktrees sharing the first level, about 1 in 256). EP-003 and EP-004 must walk two levels.
   - EP-001 moved to IN_REVIEW.
@@ -718,3 +728,6 @@ After this epic, an agent can script any read-only question in one call, and age
   - Added (US-006): `tarn init` warns when the running tarn binary sits in Cargo build output (a `.cargo-lock` beside it), since `cargo clean` would delete it and break every build. `wrapper-not-found` catches the aftermath.
   - US-007 is certified although US-008 is still in progress: it depends only on the A5 verdict, which US-008 already recorded.
 - 2026-12-14: Security fix (US-002): text output and error messages could carry raw control characters (ESC, BEL) from untrusted values, such as a repository's `.cargo/config.toml` shown by `tarn doctor`, and so inject terminal sequences. Text output now replaces every control character except newline and tab with U+FFFD; TOON quoting does the same, because TOON defines no other escape. `--json` keeps exact values, escaped by the JSON encoder.
+- 2026-12-14: RULES.md R6.3 allows no documentation file besides this PRD and its tracker:
+  - EP-002 reports are now Changelog entries instead of files under `docs/spikes/`; the Definition of Done and US-008's A5 criterion are reworded accordingly.
+  - The A5 report (`docs/spikes/us-008-a5.md`) and its measurement script were folded into the A5 entry above, then deleted.
