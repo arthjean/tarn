@@ -1,0 +1,4 @@
+# Link the C runtime statically on Windows: the wrapper starts once per
+# compilation, and skipping the vcruntime DLL load cuts its startup time.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
