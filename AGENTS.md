@@ -1,0 +1,50 @@
+# tarn agent guidance
+
+tarn keeps Rust build artifacts correct and bounded across many git worktrees. It is one binary with two faces: Cargo's `build.rustc-wrapper`, and a CLI for agents. Windows comes first, then Linux and macOS. Every agent reads this file directly.
+
+## Rules
+
+Read [RULES.md](RULES.md) before any change, and cite its IDs. It wins over this file and over the PRD; change it only when @arthjean asks. This file holds what the code does not say: the commands, the traps, and why each boundary exists.
+
+## Gates
+
+Run from the repository root before every commit:
+
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets --no-deps -- -D warnings
+cargo test --all-targets
+```
+
+- `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the PRD Changelog.
+- `tests/overhead.rs` times the wrapper against a minimal passthrough wrapper (R3.1). It stays in its own test binary so no other test competes for the CPU while it measures.
+
+## Work plan
+
+Work is planned in `tasks/prd-tarn.md` (epics `EP-NNN`, stories `US-NNN`) and tracked in `tasks/prd-tarn-status.json`. When you implement a story, update both in the same pass: tick each acceptance criterion an execution proved, and record every departure in the Changelog and beside the criterion it changes. A spike's report is a Changelog entry holding its setup, raw numbers, toolchain version, and verdict.
+
+## The wrapper path
+
+Cargo runs `tarn <rustc> <args>` for every compilation, so this path is the hot loop.
+
+- `main` dispatches to the wrapper before anything else, and the wrapper reads no configuration and touches no tarn root before rustc runs. Whatever it adds is paid on every compilation (R3.1) and can change a build's outcome (R1.1, R1.2).
+- A call is a wrapper call when its first argument is a path named `rustc` or `clippy-driver`, or any existing file. Cargo puts a workspace wrapper such as `clippy-driver` first. Subcommand names are never wrapper calls: add every new subcommand to `SUBCOMMANDS` in `src/wrapper.rs`, or a file of that name in the working directory turns `tarn <name>` into a wrapper call.
+- `.cargo/config.toml` links the C runtime statically on Windows: skipping the vcruntime DLL load saved about 1 ms per compilation. `tests/common` builds its fake tools with the same linkage, so the overhead comparison stays fair.
+
+## Commands and output
+
+Every command returns through `src/output.rs`, which owns the output contract of US-002: the verdict on the first line, TOON for lists of uniform records, a final `next:` line for the follow-up, a 200-line cap lifted by `--all`, and with `--json` one object holding `schema_version`, `command`, and `ok`. The exit codes (0, 1, 2) and the JSON shape are public: bump `schema_version` on any breaking change. Values read from files pass through its sanitizer (R5.1).
+
+The tarn root resolves from `TARN_ROOT`, then from the `build.build-dir` that `tarn init` wrote into the global Cargo config, then the platform default. That Cargo key is the single source of truth for the root.
+
+## Tests
+
+- Every test that runs tarn or cargo uses a sandbox from `tests/common` under `<repo>/.test-tmp`, with Cargo home, tarn root, home, and data directories redirected and inherited build overrides removed. The sandbox sits inside the repository because Cargo reads `.cargo/config.toml` in every ancestor of its working directory, and the home directory holds the real `~/.cargo`.
+- Run `tarn init --yes` only inside a sandbox: on the host it rewrites the real `~/.cargo/config.toml`. Preview with `tarn init --check`.
+- Each file directly under `tests/` starts with `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`: the exemptions in `clippy.toml` cover `#[test]` functions, not the helpers of integration tests.
+- The primary machine's only volume is NTFS `C:`, which cannot clone blocks, so its tests see deduplication off (`dedup-off`). Clone work (EP-005) needs a ReFS Dev Drive, btrfs or XFS with reflink, or APFS.
+- A global `build.target-dir` can put binaries outside `target/`: run tarn with `cargo run --`, or locate it with `cargo metadata`.
+
+## Commits
+
+Messages follow `type(scope): summary` (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`), with the epic or story ID in parentheses when there is one. Delivery rules are in RULES.md section 8.
