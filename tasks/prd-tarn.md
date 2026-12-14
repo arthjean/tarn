@@ -1,0 +1,719 @@
+[PRD]
+# PRD: tarn, bounded Rust build artifacts for the agent era
+
+## Problem Statement
+
+AI coding agents run dozens of `cargo build`, `cargo test` and `cargo check` invocations a day, most of them in short-lived git worktrees. Every worktree grows its own build output, and Cargo never garbage-collects build directories. The owner of this machine reports reclaiming close to 500 GB by hand almost every day. This affects developers who run several agents in parallel on Rust codebases, on Windows first, then Linux and macOS.
+
+Evidence:
+- On 2026-12-14, the day after a manual cleanup, Cargo build caches on this machine already took 55 GB. The gap with the reported 500 GB is unexplained (other days, other machines, or other output such as `target/` folders deleted with worktrees) and is kept as assumption A0. 45 GB of that sat in one shared `target-dir` (`C:\Users\Arthur\.cargo-target`, measured), which grew by 4 GB during a single working session. Inside it, `debug/build` held 24 GB and `debug/incremental` held 13.5 GB.
+- Cargo garbage-collects only `~/.cargo` (registry and git caches). Nothing tracks or collects the units of a target or build directory by last use (`cargo/src/workspace/gc.rs`, `global_cache_tracker.rs`, `cargo/src/ops/cargo_clean.rs:54-136`).
+- rustc's own incremental GC only touches the directory of the crate it is compiling (`rust/compiler/rustc_incremental/src/persist/fs.rs:577`). Incremental directories of other crate versions accumulate without bound.
+- The common workaround, one shared `target-dir` for every worktree, is unsafe:
+  - Cargo derives a workspace member's unit identity from its path relative to the workspace root (`cargo/src/workspace/source_id.rs:578-589`). Two worktrees of one repository therefore map to the same unit directory, and Cargo judges freshness by modification times.
+  - Reproduced on 2026-12-14 with cargo 1.100.1: after building worktree A, building worktree B (older mtimes) printed `Finished` without compiling, and B's binary printed A's output.
+  - kache documents the same failure (`kache/src/cargo_proxy.rs:271-276`, issue #760).
+  - Result: an agent can test a binary that does not contain its own code.
+
+**Why now:** Agents multiplied build volume and worktree churn. Cargo has also just shipped the primitives a safe tool can stand on:
+- `build.build-dir` with per-workspace templates, stable since 1.91 (`cargo/src/workspace/features.rs:1411`);
+- a per-unit build-dir layout, stable since 1.100 (`features.rs:1415`);
+- `trim-paths`, stable since 1.101 (`features.rs:1418`).
+
+## Overview
+
+`tarn` is a single Rust binary with two faces: a thin `rustc` wrapper that Cargo calls for every compilation, and a CLI with a code mode for agents. It keeps Rust build artifacts correct and bounded with three mechanisms, none of which changes what Cargo compiles.
+
+1. **Isolate, so builds are correct.** `tarn init` points Cargo's `build.build-dir` at `<tarn root>/build/{workspace-path-hash}`, which gives each worktree its own build directory and its own lock. This removes the stale-artifact bug and the global build lock (`cargo/src/compiler/layout.rs:172-189`). `tarn doctor` detects any configuration that shares a build directory across worktrees.
+2. **Collect from evidence, under a budget.**
+   - Every compilation records its worktree, its unit, and the dependency units named in its rustc arguments.
+   - tarn deletes:
+     - a worktree's build directory once the worktree is gone;
+     - unit and incremental directories that no build has referenced for 7 days;
+     - when over budget, the least recently referenced units of idle worktrees first.
+   - Maintenance runs opportunistically: a wrapper spawns a detached `tarn gc --auto` at most once per interval. There is no daemon and no service (kache's daemon, by contrast, depends on Windows Task Scheduler: `kache/docs/daemon/lifecycle.mdx:45`).
+3. **Deduplicate, so identical bytes are stored once.**
+   - After rustc exits, the wrapper hashes each output file (BLAKE3) and stores one copy in a content-addressed store. It then replaces the file with a copy-on-write clone of the stored object, keeping its modification time and permissions.
+   - A file is only ever replaced by a clone with identical bytes, so a wrong hit is impossible by construction.
+   - That is the key difference from a compiler cache such as kache. kache must prove two compilations equivalent before serving one: its Rust key and wrapper code spans about 85k lines including tests (line counts of `kache/src/cache_key*`, `path_normalizer*`, `native_link_key*`, `extra_inputs*` and `wrapper*`, taken 2026-12-14).
+   - The design mirrors Cargo's unstable `-Zshared-object-storage` (`cargo/src/compiler/shared_storage.rs:140-182`), and also covers workspace members, which Cargo excludes (`cargo/src/compiler/mod.rs:689-699`).
+   - Why `trim-paths` matters: without remapping, rustc writes absolute paths into metadata and debuginfo (`rust/compiler/rustc_span/src/lib.rs:323-330`). `trim-paths` makes Cargo remap package, build-dir and sysroot paths (`cargo/src/compiler/trim_paths.rs:126-145`), which is what can make a workspace crate's bytes identical across worktrees.
+
+Copy-on-write needs a filesystem that clones blocks: ReFS (Windows Dev Drive), btrfs or XFS with reflink on Linux, APFS on macOS. Hardlinks are never used: a write through one link corrupts the store, and on NTFS hardlinks share the read-only attribute (`kache-store/src/link.rs:526-538`). On a filesystem without cloning, tarn runs isolation and collection only, and says so.
+
+The epics ship in that order: isolation first, then evidence and collection, which meet the disk goal on any filesystem, then deduplication on copy-on-write volumes.
+
+**The agent interface** follows the evidence on agent tooling:
+- **Default output is compact text:** one fact per line, the verdict first, and a literal `next:` line.
+- **Lists of uniform records use TOON.** It cuts roughly 50-70% of tokens on such lists ([TOON](https://github.com/toon-format/toon), [ImprovingAgents](https://www.improvingagents.com/blog/is-toon-good-for-table-data)), and Google's agent CLI uses it by default ([Gemini API CLI](https://aistudio.google.com/docs/cli)).
+- **`--json` emits JSON, for programs.** The format barely matters for accuracy on frontier models ([arXiv 2602.05447](https://arxiv.org/abs/2602.05447), p=0.484); response shaping matters more ([Anthropic](https://www.anthropic.com/engineering/writing-tools-for-agents)).
+- **One self-describing API serves every face** (CLI commands, `tarn api call`, and code mode), borrowed from Rex by Superlogical. `tarn api describe` returns input and output JSON Schemas, request and response examples, and error codes. Mutating methods accept an idempotency key.
+- **The code mode, `tarn do`,** runs JavaScript on QuickJS with the API exposed as a global `tarn` object and described by generated TypeScript declarations that include return types. This is what Cloudflare and Codex ship (Codex: `codex-rs/code-mode-protocol/src/description.rs:579-643`). Return-shape hints moved code-mode success by up to 39.5 points ([arXiv 2611.19123](https://arxiv.org/abs/2611.19123)).
+- **The agent skill is a stub** that runs `tarn __internal skill`, so the guide always matches the installed binary. This is also Rex's design.
+
+**Definitions used throughout:**
+- **tarn root:** the directory holding the config, index, store and build directories. Default `%LOCALAPPDATA%\tarn` on Windows, `$XDG_DATA_HOME/tarn` (or `~/.local/share/tarn`) on Linux, `~/Library/Application Support/tarn` on macOS. Overridden by `TARN_ROOT` or `tarn init --root PATH`. Dedup works only if the tarn root is on a copy-on-write volume.
+- **Managed build-dir:** a directory two levels under `<tarn root>/build/`, because Cargo expands `{workspace-path-hash}` to `<2 hex>/<14 hex>` (for example `build/bc/2c435826265c0f`; observed on cargo 1.100.1, 2026-12-14). Two workspaces share the first level about once in 256.
+- **Accounted bytes:** the sum of file sizes under managed build-dirs and the store. Every file recorded as a clone of a store object counts once per distinct object, not once per file. This is tarn's measure of disk use, because no supported filesystem exposes a cheap per-file count of shared blocks. A3 checks it against the volume's real free-space change.
+- **Budget:** the ceiling on accounted bytes, set by `tarn config set budget <size>`.
+- **Idle worktree:** a worktree whose build-dir has seen no compilation for 60 minutes.
+
+## Research Findings
+
+| Finding | Source |
+|---|---|
+| A shared `target-dir` across worktrees serves another worktree's binary | Reproduced 2026-12-14, cargo 1.100.1; `cargo/src/workspace/source_id.rs:578-589`; kache #760 |
+| Unit metadata hash is path-relative for workspace members, URL-based for registry deps | `cargo/src/workspace/source_id.rs:578-599` |
+| Freshness uses mtimes by default; content hashing (`-Zchecksum-freshness`) is nightly-only | `cargo/src/compiler/fingerprint/mod.rs:1600-1602`; `features.rs:879` |
+| Build-dir layout: `<profile>/build/<pkg>/<hash>/{out,fingerprint,run}`; `incremental/` at profile level | `cargo/src/compiler/layout.rs:51-105` |
+| The `{workspace-path-hash}` template gives each workspace its own build-dir | `cargo/src/context/mod.rs:735-759`; probed on cargo 1.100.1 |
+| Each build-dir profile has an exclusive `.cargo-build-lock`; fine-grained locking is nightly-only | `cargo/src/compiler/layout.rs:172-189`; `features.rs:885` |
+| Cargo's shared object storage: BLAKE3, reflink then hardlink, staged rename, mtime preserved, local units excluded; a rename on Windows may fail when the file is open | `cargo/src/compiler/shared_storage.rs:140-182`; `compiler/mod.rs:689-699` |
+| Cargo runs children in a Windows job object that kills them on close, and allows breakaway | `cargo/src/util/job.rs:63-105` |
+| rustc embeds absolute paths unless remapped; `--remap-path-scope` is stable | `rust/compiler/rustc_span/src/lib.rs:323-330`; `rustc_session/src/config.rs:1968-1975` |
+| `trim-paths` is stable in 1.101 and remaps package, build-dir and sysroot | `cargo/src/workspace/features.rs:1418`; `cargo/src/compiler/trim_paths.rs:126-145` |
+| rustc's incremental GC is per crate directory only | `rust/compiler/rustc_incremental/src/persist/fs.rs:577,687-707` |
+| Windows block clone requires cluster alignment; small files fall back | `kache-fs/src/copy.rs:102-200` |
+| The `reflink-copy` crate calls its Windows path "currently untested and probably buggy" | [docs.rs](https://docs.rs/reflink-copy/0.1.28/src/reflink_copy/lib.rs.html) |
+| On NTFS without a Dev Drive, kache restores by full copy, so it saves no space | `kache-store/src/link.rs:526-538`; `kache/docs/how-it-works/architecture.mdx:129` |
+| kache evicts down to 90% of its limit, and runs SQLite in WAL mode with a 5 s busy timeout | `kache-store/src/eviction.rs:29-52`; `kache-store/src/store.rs:2146-2153` |
+| kache's destructive commands preview unless `--yes` | `kache/docs/commands/reference.mdx:12` |
+| Code mode: JS with TS declarations (Cloudflare, Codex) or Python (Anthropic, Pydantic Monty); Lua counts as low-resource for LLMs | [Cloudflare](https://blog.cloudflare.com/code-mode/); [MultiPL-T](https://arxiv.org/html/2308.09895v6) |
+| Code-mode limits in a published eval: 30 s and 256 MiB per script; tools needing approval stay outside the script | [Pydantic code mode](https://pydantic.dev/models/codemode/) |
+| QuickJS executable is about 620 KB, against 27-28 MB for V8 | [bellard.org](https://bellard.org/quickjs/bench.html) |
+| Rex: Lua code mode (`rex do`); self-describing API with input/output schemas, examples, error codes and idempotency keys; skill stub that runs the binary | `rex.exe` strings and `rex api describe` output, 2026-12-14; [Rex Lua scripts](https://www.superlogical.com/rex/docs/automate/lua-scripts.md) |
+| Claude Code caps a tool response at 25,000 tokens by default | [Anthropic](https://www.anthropic.com/engineering/writing-tools-for-agents) |
+| Frontier models write Rust on par with Python; Zig changes its APIs every release and models write outdated Zig | [AutoCodeBench](https://arxiv.org/html/2508.09101v1); [Zig 0.16 notes](https://ziglang.org/download/0.16.0/release-notes.html) |
+| Skill directories present on the primary machine: `~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` | Listed 2026-12-14 |
+
+## Goals
+
+| Goal | Baseline | Target | Measured by |
+|---|---|---|---|
+| No manual cleanup | About 500 GB deleted by hand almost daily (A0) | Zero manual deletions of build output during a 7-day trial of at least 20 cargo invocations a day across at least 3 worktrees | Owner log over the trial |
+| Bounded disk | 45 GB shared target-dir after one session; growth unbounded | Accounted bytes never exceed 110% of the budget | `tarn status --json`, sampled hourly during the trial |
+| No cross-worktree stale artifacts | Reproducible with a shared target-dir | `tarn doctor` reports no error finding after `tarn init` | `tarn doctor` exit code |
+| Dedup gain | Unknown | Reported, not targeted | US-008 report |
+
+## Non-Goals
+
+- **No compiler cache.** tarn never skips a compilation or restores an artifact into a build directory. With mtime-based freshness, restoring recreates the stale-artifact bug, and freshness becomes safe only with `-Zchecksum-freshness`, which is nightly-only. Build-time savings are left to Cargo's cross-workspace cache goal ([Rust goals 2026](https://rust-lang.github.io/goals/2026/cargo-cross-workspace-cache.html)).
+- **No management of `target-dir`.** Final `.exe`, `.pdb` and library copies stay in each worktree's `./target`, and disappear with the worktree.
+- **No deletion of an existing shared target-dir.** `tarn init` reports its size and prints the command to delete it, but leaves the decision to the user.
+- **No GC of `~/.cargo`.** Cargo's own auto-GC already covers it (`cargo/src/workspace/gc.rs:35-40`).
+- **No remote or team cache, no CI cache.** The problem is one machine's disk.
+- **No daemon or OS service.**
+- **No hardlinks,** in any configuration.
+- **No change to rustc arguments.** The wrapper passes arguments through untouched. Size reductions go through Cargo configuration that `tarn init` previews and writes.
+- **No C/C++, CUDA or non-Cargo build systems.**
+- **No interoperation with Cargo's `storage/v1` format** in this version: it is unstable, and US-026 tracks it.
+- **No deletion based on branch merge state.** A worktree that still exists keeps its artifacts until the idle rules apply.
+- **No raw SQL interface.** The code mode replaces the SQL idea discussed during research.
+- **No chaining with another `rustc-wrapper`** such as sccache. `tarn init` refuses to replace one.
+- **No packaging or distribution** beyond `cargo install --path .` in this version.
+- **No TUI, no telemetry.**
+
+## Technical Decisions
+
+| Decision | Options considered | Choice and evidence |
+|---|---|---|
+| Implementation language | Rust, Zig, Odin, OCaml, C | **Rust.** There are crates for every need (`rusqlite`, `blake3`, `rquickjs`, `windows`), and models write it at Python level ([AutoCodeBench](https://arxiv.org/html/2508.09101v1)). Zig 0.16 rewrote all I/O and keeps breaking APIs ([notes](https://ziglang.org/download/0.16.0/release-notes.html)). |
+| Interception point | `rustc-wrapper`, `rustc-workspace-wrapper`, cargo proxy | **`build.rustc-wrapper`**: it sees every unit. The workspace wrapper's path is hashed into members' metadata (`compilation_files.rs:792-797`), and a cargo proxy shadows the user's `cargo`. |
+| Config scope | Global `~/.cargo/config.toml`, per-repository `.cargo/config.toml` | **Global.** Agents create worktrees anywhere, and a per-repository file is committed and shared with collaborators. The owner already keeps build settings globally (`build.target-dir` found in `~/.cargo/config.toml`, 2026-12-14). |
+| Dedup vs cache | Content dedup after compile; key-based restore | **Dedup**: correct by construction (see Non-Goals). |
+| Clone primitive | Reflink or clone, hardlink, copy | **Clone only.** On Windows, `FSCTL_DUPLICATE_EXTENTS_TO_FILE` is written in-house with cluster alignment, because `reflink-copy`'s Windows path is self-declared untested. Linux uses `FICLONE`, macOS `clonefile`. |
+| Index | SQLite in WAL mode, custom files | **SQLite in WAL mode with a 5 s busy timeout**, kache's setting for many concurrent wrappers (`store.rs:2146-2153`). |
+| Hash | BLAKE3, SHA-256 | **BLAKE3**, as Cargo's shared storage and kache use. |
+| Liveness evidence | Paths in rustc arguments; atime arming; `-Zbuild-analysis` | **Paths in rustc arguments**, validated by US-009. Fallback: kache's atime arming (`kache/src/unit_prune.rs:1-47`). `-Zbuild-analysis` is nightly-only (`features.rs:874`). |
+| Eviction order | LRU, cost-weighted score, freed bytes | **Least recently referenced first, ties broken by more bytes freed, down to 90% of the budget.** This is kache's hysteresis (`eviction.rs:29-52`), plus its insight that only bytes not shared elsewhere count as freed (`eviction.rs:104-120`). |
+| Code-mode language | JS on QuickJS, JS on V8, Lua 5.4, Python subset | **JS on QuickJS via `rquickjs`**, for model fluency, TypeScript declarations and a small footprint. Rex chose Lua, but its own agent guide leads with the CLI and `--json`. |
+| Code-mode writes | Writes allowed, writes behind a flag | **Read-only unless `tarn do --write`.** It follows kache's preview-unless-`--yes` rule, and Pydantic keeps approval-gated tools outside scripts. |
+| Output | JSON default, TOON default, compact text | **Compact text by default, TOON for uniform lists, `--json` for programs** (see Overview). |
+| Maintenance trigger | Daemon, scheduled task, opportunistic spawn | **Opportunistic detached spawn,** like Cargo's once-a-day auto-gc (`gc.rs:268-285`). On Windows the spawn uses `CREATE_BREAKAWAY_FROM_JOB`, because Cargo's job object kills its children on close but allows breakaway (`cargo/src/util/job.rs:63-105`). |
+| Deletion | Direct delete, rename-aside | **Rename-aside, re-check, delete,** under a non-blocking try of Cargo's build lock. kache does the rename (`target_cleanup.rs:831-904`), and `cargo clean` takes the same lock (`cargo_clean.rs:202`). |
+| Workspace root of a compilation | Walk up the tree, invoke `cargo locate-project`, invert Cargo's hash | **Walk up from `CARGO_MANIFEST_DIR`** to the nearest ancestor holding `Cargo.lock`, stopping at the first directory that holds `.git`. Compilations whose `CARGO_MANIFEST_DIR` lies under `$CARGO_HOME` (registry and git dependencies) never set a root. A build-dir keeps every distinct root recorded for it and counts as orphaned only when all of them are gone. Invoking cargo inside every rustc call costs a process start; inverting the hash is impossible. |
+
+## Assumptions & Constraints
+
+**Assumptions (unvalidated):**
+- **A0:** the "about 500 GB a day" baseline is the owner's statement. It is not measured.
+- **A1** (high risk, US-008): with `trim-paths = "all"`, a workspace crate built in two worktrees at the same commit produces byte-identical `.rlib` and `.rmeta` files. This is inferred from `trim_paths.rs:126-145` and `rustc_span/src/lib.rs:332-344`, but untested.
+- **A2** (high risk, US-009): Cargo 1.100 passes every transitive dependency's unit directory to rustc as `-L dependency=` or `--extern`, so a rebuilt crate reveals its whole dependency closure.
+- **A3** (high risk, US-010, US-011, US-012): two claims about replacing a build-dir file with a same-bytes clone that keeps its mtime and permissions.
+  - It keeps Cargo's fingerprints fresh.
+  - Accounted bytes track the volume's real free-space change within 5 percentage points.
+
+  Cargo's shared storage relies on the first claim (`shared_storage.rs:162-182`), but only behind a nightly flag.
+- **A4:** Rust 1.101, the first stable with `trim-paths`, ships around 2026-12-24 on the six-week cadence after 1.100. Until then, deduplicating workspace crates is expected to find little.
+- **A5** (validated true on 2026-12-14, US-008, `docs/spikes/us-008-a5.md`: build-dir -46% on Paneflow): reducing debuginfo (`debug = "line-tables-only"` for members, `debug = false` for dependencies) shrinks a debug build-dir by at least 20%. US-008 measures it, and US-007 offers the debug settings only if A5 holds.
+- **A6:** Codex reads skills from `~/.codex/skills` (or `$CODEX_HOME/skills`), and other agents from `~/.agents/skills`. Inferred from the directories present on the machine.
+- **A7:** these defaults are tunable starting points, not evidence-derived optima:
+
+  | Setting | Default |
+  |---|---|
+  | Budget | 100 GiB, or 25% of the tarn volume's free space at init, whichever is smaller |
+  | Overshoot tolerance | 10% of the budget |
+  | Maintenance interval | 10 minutes |
+  | Orphan grace | 10 minutes without compilation after the workspace path disappears |
+  | Unit idle limit | 7 days |
+  | Idle worktree | 60 minutes without compilation |
+  | Idempotency window | 10 minutes |
+  | Wrapper overhead | p50 at most 1 ms above a minimal passthrough wrapper measured in the same run (revised 2026-12-14: any extra process costs about 5.7 ms on the primary Windows machine), excluding the hashing of outputs |
+  | Text output cap | 200 lines, well under Claude Code's 25,000-token tool cap |
+  | Dedup go/no-go threshold for workspace members | 20% of eligible bytes identical |
+  | Concurrency test load | twice the machine's logical CPU count of wrapper processes |
+  | Clone proof | 10 clones of a 1 GiB file lower free space by less than 1% of 10 GiB |
+  | Trial workload | at least 20 cargo invocations a day across at least 3 worktrees, for 7 days |
+
+**Constraints:**
+- The primary Windows machine has only an NTFS `C:` volume (checked 2026-12-14). Dedup there needs a Dev Drive (ReFS) to hold the tarn root.
+- Clone ranges on Windows must align to the volume cluster size, so files smaller than one cluster are never deduplicated.
+- The minimum supported toolchain is cargo 1.100, the first with the per-unit layout tarn parses.
+
+## Edge Cases & Error States
+
+| Scenario | Trigger | Expected behavior | Message |
+|---|---|---|---|
+| tarn fails internally during a build | Index locked, store full, clone error | Compile result and exit code unchanged; dedup skipped for that unit; error counted | `tarn status` shows the error count |
+| Output file open by another process | A downstream rustc reads a pipelined `.rmeta` on Windows | Replacement skipped; the file stays as rustc wrote it | Debug log only |
+| Volume without cloning | Tarn root on NTFS or ext4 | Isolation and GC run; dedup is off | `tarn doctor` warns `dedup-off` |
+| Build running during GC | Cargo holds `.cargo-build-lock` | GC skips that build-dir this pass | `tarn gc` lists it as `busy` |
+| Existing rustc-wrapper | `build.rustc-wrapper` already set | `tarn init` writes nothing | Names the existing wrapper |
+| Store corruption | An object's BLAKE3 differs from its name | Object quarantined, never cloned again | `tarn doctor` error `quarantined-object` |
+| Link inside a build-dir | Symlink or junction | GC never follows links and never deletes outside the tarn root | `tarn gc` lists a skipped link |
+| Build-dir outside the tarn root | User override of `build.build-dir` | Wrapper records nothing for it | `tarn doctor` warns `unmanaged-build-dir` |
+
+## Risks & Mitigations
+
+| Risk | Probability | Impact | Mitigation |
+|---|---|---|---|
+| Few identical bytes (A1 false) | Medium | Dedup costs time for little gain | US-008 measures it before US-024. Below the 20% threshold, US-024 deduplicates only registry and git dependencies. Isolation and GC still meet the Goals. |
+| Clone replacement causes rebuilds (A3 false) | Low | Every build recompiles | Each OS's spike (US-010, US-011, US-012) blocks that OS's clone story (US-020, US-021, US-022) |
+| Hand-written Windows clone corrupts data | Low | Wrong bytes in an artifact | BLAKE3 of the clone verified before the rename; tests across cluster-boundary sizes |
+| GC deletes a unit a build is about to use | Medium | A rebuild, never a wrong binary | Build-lock try-lock plus rename-aside re-check |
+| `trim-paths` degrades debugging | Medium | Debugger cannot find sources | Shown in the `tarn init` preview; `--no-trim-paths` opt-out |
+| A code-mode script hangs or exhausts memory | Medium | Agent blocked | 30 s and 256 MiB limits, from Pydantic's published setup |
+| Prompt injection drives a script to delete | Low | Lost build time only | Read-only unless `--write`; GC never leaves the tarn root |
+
+## Quality Gates
+
+These commands must pass for every user story:
+- `cargo fmt --all --check` - formatting
+- `cargo clippy --all-targets --no-deps -- -D warnings` - lints, including the project lint policy
+- `cargo test --all-targets` - unit and integration tests
+
+## Epics & User Stories
+
+### EP-001: Correct, isolated builds
+
+After this epic, every worktree builds in its own build directory through the tarn wrapper, and `tarn doctor` catches any configuration that shares one.
+
+**Definition of Done:** On Windows, after `tarn init --yes`, the two-worktree reproduction from the Problem Statement prints each worktree's own output, and `tarn doctor` exits 0.
+
+#### US-001: Project skeleton and exit codes
+**Description:** As the tarn author, I want a Rust project with the lint policy and a command frame with stable exit codes so that every later story plugs into one CLI.
+
+**Priority:** P0
+**Dependencies:** None
+
+**Acceptance Criteria:**
+- [x] Given the repository, when `Cargo.toml` is read, then `[lints.clippy]` sets `panic`, `unimplemented` and `dbg_macro` to `deny`
+- [x] Given the repository, when `clippy.toml` is read, then it allows unwrap, expect and panic in tests
+- [x] Given `tarn --help`, when run, then it lists the subcommands and exits 0
+- [x] Given an unknown flag, when tarn parses arguments, then it exits 2
+- [x] Given a command that fails, when it exits, then the exit code is 1
+
+#### US-002: Output contract
+**Description:** As an agent, I want every command to share one output contract so that I read any result the same way.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-001
+
+**Acceptance Criteria:**
+- [x] Given any command without `--json`, when it succeeds, then the first stdout line is a one-line verdict
+- [x] Given a command that suggests a follow-up, when it prints text, then the last line starts with `next: `
+- [x] Given a `next:` line that names a tarn command, when run as printed, then tarn accepts its arguments (reworded 2026-12-14: US-006 deliberately prints a shell deletion command after `next:`)
+- [x] Given a list whose records share the same fields, when printed without `--json`, then it is printed in TOON
+- [x] Given any command with `--json`, when it succeeds, then stdout is one JSON object containing `schema_version`, `command` and `ok: true`
+- [x] Given any command with `--json`, when it fails, then stdout holds `ok: false` and an `error.code`
+- [x] Given text output longer than 200 lines, when printed without `--all`, then only 200 lines are printed
+- [x] Given truncated text output, when printed, then a `next:` line names the same command with `--all`
+
+#### US-003: Tarn root and configuration
+**Description:** As a developer, I want one tarn root and a small config file so that every tarn process agrees on paths and limits.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002
+
+**Acceptance Criteria:**
+- [x] Given no `TARN_ROOT`, when `tarn config get root` runs on Windows, then it prints `%LOCALAPPDATA%\tarn` expanded
+- [x] Given `TARN_ROOT=/x`, when `tarn config get root` runs, then it prints `/x`
+- [x] Given `tarn config set budget 80GiB`, when `tarn config get budget` runs, then it prints `80GiB`
+- [x] Given `tarn config set budget banana`, when run, then it exits 1 with `error.code = "bad_value"`
+- [x] Given no config file, when `tarn config get budget` runs, then it prints the A7 default computed for the tarn volume
+
+#### US-004: Wrapper passthrough
+**Description:** As a developer, I want tarn installed as `build.rustc-wrapper` to run rustc exactly as Cargo asked so that my builds behave identically.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-003
+
+**Acceptance Criteria:**
+- [x] Given tarn invoked with a rustc path as its first argument, when it runs, then that rustc receives the remaining arguments unchanged
+- [x] Given rustc exits with code N, when the wrapper returns, then its exit code is N
+- [x] Given rustc writes JSON diagnostics to stderr, when the wrapper runs, then Cargo receives them byte for byte
+- [x] Given a tarn root that is not writable, when the wrapper runs, then the compilation exit code is unchanged
+- [x] Given 200 runs of `rustc -vV` through the wrapper on Windows, when timed against direct runs and against a minimal passthrough wrapper built with the same flags, then tarn's p50 overhead is at most 1 ms above the minimal wrapper's (revised 2026-12-14 with the owner: the original 5 ms bound is below Windows process-creation cost; measured: minimal wrapper 6.10 ms, tarn 6.24 ms)
+
+#### US-005: Doctor
+**Description:** As a developer, I want `tarn doctor` to report every configuration problem with a severity so that I know what to fix.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-003
+
+**Acceptance Criteria:**
+- [x] Given `build.target-dir` set and no `build.build-dir`, when `tarn doctor` runs, then it reports the error `shared-build-dir`
+- [x] Given `build.build-dir` set without `{workspace-path-hash}` (or `{workspace-root}`, which is per-worktree too), when `tarn doctor` runs, then it reports the error `shared-build-dir`
+- [x] Given `CARGO_TARGET_DIR` in the environment and no build-dir, when `tarn doctor` runs, then it reports the error `shared-build-dir`
+- [x] Given `build.build-dir` containing `{workspace-path-hash}`, when `tarn doctor` runs, then no `shared-build-dir` finding appears
+- [x] Given cargo older than 1.100, when `tarn doctor` runs, then it reports the error `cargo-too-old` with the detected version
+- [x] Given cargo not on PATH, when `tarn doctor` runs, then it reports the error `cargo-missing`
+- [x] Given a tarn root on a volume without block cloning, when `tarn doctor` runs, then it reports the warning `dedup-off` naming the volume
+- [x] Given at least one error finding, when `tarn doctor` exits, then the exit code is 1
+- [x] Given only warning findings, when `tarn doctor` exits, then the exit code is 0
+
+#### US-006: Init
+**Description:** As a developer, I want `tarn init` to configure Cargo for per-worktree builds through tarn so that setup is one reviewed step.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-004, US-005
+
+**Acceptance Criteria:**
+- [x] Given `tarn init --check`, when run, then it prints the TOML it would write
+- [x] Given `tarn init --check`, when run, then no file changes
+- [x] Given `tarn init --yes`, when run, then `build.rustc-wrapper` in `~/.cargo/config.toml` equals the tarn binary path
+- [x] Given `tarn init --yes`, when run, then `build.build-dir` equals `<tarn root>/build/{workspace-path-hash}`
+- [x] Given a config that sets `build.target-dir`, when `tarn init --yes` runs, then the key is removed
+- [x] Given `tarn init --yes` changes a config file, when it finishes, then a backup of the original exists next to it
+- [x] Given a removed `build.target-dir` that still exists on disk, when `tarn init --yes` finishes, then it prints the directory's size
+- [x] Given a removed `build.target-dir` that still exists on disk, when `tarn init --yes` finishes, then a `next:` line names a deletion command
+- [x] Given a removed `build.target-dir` that still exists on disk, when `tarn init --yes` finishes, then the directory still exists
+- [x] Given no terminal and no `--yes`, when `tarn init` would change a file, then no file changes
+- [x] Given no terminal and no `--yes`, when `tarn init` would change a file, then it exits 1
+- [x] Given `tarn init --yes` run twice, when the second run ends, then the config file is byte-identical to the first result
+- [x] Given an existing `build.rustc-wrapper` that is not tarn, when `tarn init --yes` runs, then no file changes
+- [x] Given an existing `build.rustc-wrapper` that is not tarn, when `tarn init --yes` runs, then it exits 1 with a message naming that wrapper
+- [x] Given the two-worktree reproduction after `tarn init --yes`, when each worktree is built and run, then each binary prints its own worktree's output
+
+#### US-007: Size-reduction profile
+**Description:** As a developer, I want `tarn init` to offer the Cargo profile settings that shrink build output so that less is written at all.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-006, US-008
+
+**Acceptance Criteria:**
+- [x] Given cargo 1.101 or newer, when `tarn init --check` runs, then the preview includes `[profile.dev] trim-paths = "all"`
+- [x] Given cargo 1.100, when `tarn init --check` runs, then the preview omits `trim-paths`
+- [x] Given cargo 1.100, when `tarn init --check` runs, then the output states that `trim-paths` needs 1.101
+- [x] Given US-008 marked A5 true, when `tarn init --check` runs, then the preview includes `[profile.dev] debug = "line-tables-only"`
+- [x] Given US-008 marked A5 true, when `tarn init --check` runs, then the preview includes `[profile.dev.package."*"] debug = false`
+- [x] Given US-008 marked A5 false, when `tarn init --check` runs, then the preview holds no `debug` key (not live: A5 is true; the false and no-verdict branches are unit-tested in `src/init.rs`)
+- [x] Given `--no-trim-paths`, when `tarn init --yes` runs, then `trim-paths` is not written
+- [x] Given `--keep-debuginfo`, when `tarn init --yes` runs, then neither debug setting is written
+- [x] Given a `[profile.dev]` key the user already set, when `tarn init --yes` runs, then the user's value is unchanged
+- [x] Given a `[profile.dev]` key the user already set, when `tarn init --yes` runs, then the output names that key as kept
+
+---
+
+### EP-002: Validation spikes
+
+This epic tests the high-risk assumptions before any code depends on them. Each story ends in a report under `docs/spikes/` that holds the raw numbers, the exact toolchain version and a verdict. The fixture is the Paneflow workspace (`C:\dev\paneflow`, 30+ crates), so the numbers come from a real agent workload.
+
+**Definition of Done:** `docs/spikes/` holds five reports, and each states a true or false verdict:
+- A1 and A5 (US-008);
+- A2 (US-009);
+- A3 on Windows (US-010), Linux (US-011) and macOS (US-012).
+
+The PRD Changelog records each verdict.
+
+#### US-008: Measure identical bytes and debuginfo savings
+**Description:** As the tarn author, I want to measure how many build-dir bytes are identical across two worktrees so that dedup is built only if it pays.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-006
+
+**Acceptance Criteria:**
+- [ ] Given two Paneflow worktrees at one commit built with `trim-paths = "all"` into separate build-dirs, when compared, then the report gives the share of eligible bytes (files at least one cluster in size under `out/`) with identical BLAKE3 for registry and git dependencies
+- [ ] Given the same pair, when compared, then the report gives that share for workspace members
+- [ ] Given the same pair built without `trim-paths`, when compared, then the report gives both shares again
+- [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (`docs/spikes/us-008-a5.md`: 7.68 GB baseline, 4.12 GB with the A5 settings)
+- [ ] Given cargo 1.101 is not yet released, when the spike runs, then the report names the beta or nightly toolchain used
+- [ ] Given the workspace-member share is below 20%, when the verdict is written, then A1 is marked false
+- [x] Given the debug settings shrink the build-dir by less than 20%, when the verdict is written, then A5 is marked false (applied: -46%, so A5 is marked true)
+
+#### US-009: Prove dependency liveness from rustc arguments
+**Description:** As the tarn author, I want to confirm that rustc arguments name every dependency unit directory so that GC can trust them as liveness evidence.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-004
+
+**Acceptance Criteria:**
+- [ ] Given Paneflow's main binary crate rebuilt through a logging wrapper, when logged, then the report lists the unit directories named in `-L dependency=` and `--extern`
+- [ ] Given the same build, when the build-dir is listed, then the report lists the units in the binary's dependency closure from `cargo tree`
+- [ ] Given both lists, when compared, then the report states how many closure units are missing from the arguments
+- [ ] Given at least one missing unit, when the verdict is written, then A2 is marked false
+- [ ] Given A2 marked false, when the report ends, then it names atime arming as the fallback
+- [ ] Given `cargo check` and `cargo build` in the same worktree, when both are logged, then the report states whether their unit sets overlap
+
+#### US-010: Prove clone replacement on Windows
+**Description:** As the tarn author, I want to prove on a Windows Dev Drive that same-bytes clones keep Cargo fresh and save real space so that EP-005 rests on fact.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-004
+
+**Acceptance Criteria:**
+- [ ] Given a Paneflow build on a Dev Drive whose `.rlib` and `.rmeta` files were replaced by clones with preserved mtime and permissions, when `cargo build -v` runs again, then every unit prints `Fresh`
+- [ ] Given clones whose mtime was not preserved, when `cargo build -v` runs, then the report lists which units rebuilt
+- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
+- [ ] Given a file smaller than one cluster, when cloning is attempted, then the report records the returned error code
+- [ ] Given a unit that rebuilds after clones with preserved mtime, when the verdict is written, then A3 is marked false for Windows
+- [ ] Given the 10 clones, when the free-space drop differs from the size counted once per distinct content by more than 5 percentage points, then A3 is marked false for Windows
+
+#### US-011: Prove clone replacement on Linux
+**Description:** As the tarn author, I want the same proof on btrfs or XFS so that dedup behaves the same on Linux.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given the US-010 replacement procedure on btrfs or XFS, when `cargo build -v` runs again, then every unit prints `Fresh`
+- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
+- [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for Linux
+
+#### US-012: Prove clone replacement on macOS
+**Description:** As the tarn author, I want the same proof on APFS so that dedup behaves the same on macOS.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given the US-010 replacement procedure on APFS, when `cargo build -v` runs again, then every unit prints `Fresh`
+- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
+- [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for macOS
+
+---
+
+### EP-003: Evidence and visibility
+
+After this epic, every compilation is recorded, and an agent can see where disk space goes through a self-describing API.
+
+**Definition of Done:** After building two Paneflow worktrees, `tarn api call units.list --json` returns the units of both build-dirs with a non-null `last_referenced`, and every method in `tarn api list` has a describe document containing all five keys listed in US-013.
+
+#### US-013: API catalog
+**Description:** As an agent, I want each operation exposed as a described method so that I call it correctly the first time.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-002
+
+**Acceptance Criteria:**
+- [ ] Given `tarn api list`, when run, then it lists `status`, `config.get`, `config.set`, `worktrees.list`, `units.list`, `explain.path`, `doctor.run`, `gc.plan` and `gc.apply`, each with a one-line description
+- [ ] Given a method not yet implemented by a later story, when `tarn api call` invokes it, then it exits 1 with `error.code = "not_implemented"`
+- [ ] Given `tarn api describe <method> --json`, when run, then the output holds `input_schema`, `output_schema`, `request_example`, `response_example` and `errors`
+- [ ] Given `tarn api describe` for an unknown method, when run, then it exits 1 with `error.code = "not_found"`
+- [ ] Given `tarn api call` with arguments that violate the input schema, when run, then it exits 1 with `error.code = "bad_request"` naming the field
+- [ ] Given `config.set` called twice with the same `idempotency_key` within 10 minutes and different values, when `config.get` runs, then it returns the first call's value
+
+#### US-014: Record compilations
+**Description:** As the tarn author, I want every compilation recorded with its worktree and referenced units so that GC acts on evidence.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-009, US-013
+
+**Acceptance Criteria:**
+- [ ] Given a compilation of a workspace member in a managed build-dir, when it finishes, then `tarn api call worktrees.list --json` maps that build-dir to the workspace root found by the walk-up rule
+- [ ] Given a compilation of a registry dependency, when it finishes, then no new workspace root is recorded for its build-dir
+- [ ] Given a compilation, when it finishes, then `tarn api call units.list --json` shows its own unit with `last_referenced` within the last minute
+- [ ] Given a compilation, when it finishes, then every unit directory named in its rustc arguments shows `last_referenced` within the last minute
+- [ ] Given twice the logical CPU count of concurrent wrapper processes, when they finish, then `tarn api call units.list --json` contains every unit they compiled
+- [ ] Given a compilation whose build-dir is outside the tarn root, when it finishes, then no unit is recorded for it
+- [ ] Given US-009 marked A2 false, when units are recorded, then `last_referenced` also follows the atime-arming fallback
+
+#### US-015: Status and explain
+**Description:** As an agent, I want to see where disk space goes and why something is kept so that I can act without guessing.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-014
+
+**Acceptance Criteria:**
+- [ ] Given `tarn status`, when run, then the first line states the budget, the accounted bytes and their percentage of the budget
+- [ ] Given `tarn status`, when worktrees exist, then they are listed in TOON with workspace root, accounted bytes, last compilation and state (`active`, `idle`, `orphaned`)
+- [ ] Given `tarn status --json`, when run, then it includes `errors_total` and `last_maintenance`
+- [ ] Given `tarn explain <path>` on a file inside a managed build-dir, when run, then it prints the worktree, the unit, its `last_referenced`, and the rule that keeps it or would delete it
+- [ ] Given `tarn explain` on a path outside the tarn root, when run, then it exits 1 with `error.code = "not_managed"`
+
+---
+
+### EP-004: Evidence-based garbage collection
+
+After this epic, accounted bytes stay within the budget without manual cleanup, on any filesystem.
+
+**Definition of Done:** A scripted run creates, builds and deletes 20 worktrees of Paneflow, with the budget set to half of their total accounted bytes. During that run, accounted bytes never exceed 110% of the budget, and every build exits 0.
+
+#### US-016: Collect orphaned worktrees
+**Description:** As a developer, I want a deleted worktree's build-dir reclaimed soon after so that agent churn leaves nothing behind.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-015
+
+**Acceptance Criteria:**
+- [ ] Given a recorded workspace root that no longer exists and no compilation in its build-dir for 10 minutes, when `tarn gc --yes` runs, then that build-dir no longer exists
+- [ ] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the build-dir still exists
+- [ ] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the output lists the build-dir as `grace`
+- [ ] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the build-dir still exists
+- [ ] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the output lists it as `busy`
+- [ ] Given `tarn gc` without `--yes`, when run, then it prints each planned deletion with its reclaimable bytes
+- [ ] Given `tarn gc` without `--yes`, when run, then nothing is deleted
+
+#### US-017: Collect stale units and incremental directories
+**Description:** As a developer, I want unit and incremental directories that no build references reclaimed so that live worktrees stop growing.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-015
+
+**Acceptance Criteria:**
+- [ ] Given a unit directory whose `last_referenced` is older than 7 days, when `tarn gc --yes` runs, then the directory no longer exists
+- [ ] Given an incremental directory whose crate unit has not been referenced for 7 days, when `tarn gc --yes` runs, then it no longer exists
+- [ ] Given `TARN_GC_PAUSE_MS=5000` makes GC pause between the rename and the delete, when a cargo build takes the lock during the pause, then the directory is back under its original name after GC ends
+- [ ] Given a symlink or junction inside a build-dir, when GC runs, then no file outside the tarn root is deleted
+- [ ] Given a deleted unit, when its worktree is built again, then the build exits 0
+
+#### US-018: Enforce the budget
+**Description:** As a developer, I want tarn to evict when over budget so that disk use stays bounded.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-016, US-017
+
+**Acceptance Criteria:**
+- [ ] Given accounted bytes above the budget, when `tarn gc --yes` runs, then it evicts units until accounted bytes are at or below 90% of the budget
+- [ ] Given candidates in idle and active worktrees, when evicting, then every unit of an idle worktree goes before any unit of an active worktree
+- [ ] Given two candidates with equal `last_referenced`, when ranked, then the one that frees more unshared bytes goes first
+- [ ] Given a unit referenced by the latest compilation of an active worktree, when evicting, then it is never chosen
+- [ ] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then it exits 1 with `error.code = "over_budget"`
+- [ ] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then the output includes the shortfall in bytes
+
+#### US-019: Opportunistic maintenance
+**Description:** As a developer, I want maintenance to run by itself during builds so that I never schedule anything.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-018
+
+**Acceptance Criteria:**
+- [ ] Given the last maintenance ended more than 10 minutes ago, when a wrapper invocation finishes, then one detached `tarn gc --auto` starts
+- [ ] Given a detached run is started, when the wrapper returns, then its exit code does not wait for that run
+- [ ] Given a maintenance run in progress, when another wrapper finishes, then no second run starts
+- [ ] Given a detached run on Windows, when the cargo process that triggered it exits, then the run continues to completion
+- [ ] Given a detached run on Windows, when it starts, then no console window appears
+- [ ] Given a failed `tarn gc --auto`, when `tarn status` runs, then it shows the failure time and error code
+
+---
+
+### EP-005: Content-addressed deduplication
+
+After this epic, identical output bytes across worktrees occupy disk once on copy-on-write volumes.
+
+**Definition of Done:**
+- On a Dev Drive, after two Paneflow worktrees at one commit are built, accounted bytes in `tarn status --json` match the volume's free-space drop within 5 percentage points.
+- In the same setup, the saving (sum of both build-dirs' logical sizes minus accounted bytes) equals, within 5%, the bytes of eligible files with identical BLAKE3 across the two build-dirs, counted with the US-008 method on the same pair. "Eligible" covers registry and git dependencies, plus workspace members when A1 is true.
+- Every criterion of US-021 passes on Linux, and every criterion of US-022 passes on macOS.
+
+#### US-020: Clone primitive on Windows
+**Description:** As the tarn author, I want a Windows clone function behind `tarn __internal clone` so that the rest of tarn never handles block-clone details.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given a 1 GiB file on a Dev Drive, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
+- [ ] Given files of cluster, cluster+1 and 4 GiB+1 bytes, when `tarn __internal clone` copies each, then each destination's BLAKE3 equals its source's
+- [ ] Given a 0-byte or a cluster−1-byte file, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
+- [ ] Given a 0-byte or a cluster−1-byte file, when `tarn __internal clone` runs, then no destination file exists
+- [ ] Given an NTFS volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
+- [ ] Given an NTFS volume, when `tarn __internal clone` runs, then the source's hardlink count is still 1
+
+#### US-021: Clone primitive on Linux
+**Description:** As the tarn author, I want the clone function on btrfs and XFS so that dedup works on Linux.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-011, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a 1 GiB file on btrfs or XFS, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
+- [ ] Given an ext4 volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
+- [ ] Given an ext4 volume, when `tarn __internal clone` runs, then the source's hardlink count is still 1
+
+#### US-022: Clone primitive on macOS
+**Description:** As the tarn author, I want the clone function on APFS so that dedup works on macOS.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-012, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a 1 GiB file on APFS, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
+- [ ] Given an HFS+ volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
+
+#### US-023: Store
+**Description:** As the tarn author, I want a content-addressed store so that each unique output is kept once.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-014, US-018, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a file, when `tarn __internal store-put FILE` runs, then an object exists at `<tarn root>/store/objects/<hash[0..2]>/<hash>`
+- [ ] Given two concurrent `store-put` runs on files with the same bytes, when both finish, then exactly one object exists for that hash
+- [ ] Given an object whose bytes no longer match its name, when `tarn doctor` runs, then it reports the error `quarantined-object`
+- [ ] Given a quarantined object, when a compilation produces matching bytes, then `tarn explain` on that output names no store object
+- [ ] Given an object that no recorded file references, when `tarn gc --yes` runs, then the object no longer exists
+
+#### US-024: Deduplicate outputs after each compilation
+**Description:** As a developer, I want the wrapper to swap each fresh output for a clone of the stored object so that identical bytes share blocks.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-008, US-023
+
+**Acceptance Criteria:**
+- [ ] Given rustc exits 0, when the wrapper finishes, then `tarn explain` on each eligible output of the unit names its store object
+- [ ] Given a replaced file, when its metadata is read, then its mtime equals the original's
+- [ ] Given a replaced file, when its metadata is read, then its permissions equal the original's
+- [ ] Given a replaced file, when hashed, then its BLAKE3 equals the original's
+- [ ] Given rustc exits non-zero, when the wrapper returns, then `tarn explain` on that unit's outputs names no store object
+- [ ] Given an output held open by another process, when the wrapper finishes, then that output is byte-identical to what rustc wrote
+- [ ] Given an output held open by another process, when the wrapper finishes, then its exit code equals rustc's
+- [ ] Given US-008 marked A1 false, when a workspace member compiles, then `tarn explain` on its outputs names no store object
+
+#### US-025: Accounted bytes with dedup
+**Description:** As a developer, I want `tarn status` to count shared objects once so that the budget reflects real disk use.
+
+**Priority:** P0
+**Dependencies:** Blocked by US-024
+
+**Acceptance Criteria:**
+- [ ] Given two worktrees whose outputs share store objects, when `tarn status --json` runs, then each shared object's size counts once in accounted bytes
+- [ ] Given an output whose replacement failed, when `tarn status --json` runs, then it counts at full size
+
+#### US-026: Track Cargo's shared storage
+**Description:** As the tarn author, I want to know when Cargo's `storage/v1` stabilizes so that tarn can hand dependency dedup over to Cargo.
+
+**Priority:** P2
+**Dependencies:** Blocked by US-005
+
+**Acceptance Criteria:**
+- [ ] Given the installed cargo, when `tarn doctor` runs, then it reports whether `-Zshared-object-storage` is accepted on this toolchain
+- [ ] Given a stable cargo that accepts shared object storage without `-Z`, when `tarn doctor` runs, then it reports the warning `cargo-dedup-available`
+- [ ] Given the probe cargo command fails to start, when `tarn doctor` runs, then it reports `cargo-missing`
+
+---
+
+### EP-006: Code mode and agent integration
+
+After this epic, an agent can script any read-only question in one call, and agents learn tarn from the installed binary.
+
+**Definition of Done:**
+- The three scripts in `examples/` run through `tarn do` and exit 0.
+- `tsc --noEmit` passes on the `tarn api types` output together with those scripts.
+- `tarn __internal skill` exits 0 after `tarn skill setup --yes`.
+
+#### US-027: `tarn do` on QuickJS
+**Description:** As an agent, I want to run a JavaScript snippet against the tarn API so that loops and filters happen in code, not in my context.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-015, US-018
+
+**Acceptance Criteria:**
+- [ ] Given `tarn do -e 'return tarn.worktrees.list()'`, when run, then the return value is printed as JSON
+- [ ] Given `tarn do -` with a script on stdin, when run, then the script executes
+- [ ] Given a script that calls `tarn.gc.apply` without `--write`, when run, then the call throws with `code = "read_only"`
+- [ ] Given a script that calls `tarn.gc.apply` without `--write`, when it ends, then every build-dir that existed before still exists
+- [ ] Given a script running longer than 30 seconds, when the limit passes, then tarn exits 1 with `error.code = "timeout"`
+- [ ] Given a script allocating more than 256 MiB, when the limit is hit, then tarn exits 1 with `error.code = "out_of_memory"`
+- [ ] Given a script, when it inspects its globals, then none gives file, network or process access
+- [ ] Given a tarn method that fails, when called from a script, then the thrown error carries the method's `error.code`
+- [ ] Given the repository, when `examples/` is listed, then it holds `reclaimable.js`, `largest-units.js` and `explain-largest.js`
+
+#### US-028: Generated TypeScript declarations
+**Description:** As an agent, I want TypeScript declarations for the API, return types included, so that I write correct scripts.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-027
+
+**Acceptance Criteria:**
+- [ ] Given `tarn api types`, when run, then it prints a `.d.ts` declaring every catalog method with argument and return types
+- [ ] Given that output and the `examples/` scripts, when checked with `tsc --noEmit`, then no error is reported
+- [ ] Given a catalog method without an output schema, when `tarn api types` runs, then it exits 1 naming that method
+
+#### US-029: Skill stub
+**Description:** As a developer, I want `tarn skill setup` to install a skill that defers to the binary so that agents never read a stale guide.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-028
+
+**Acceptance Criteria:**
+- [ ] Given `tarn skill setup --yes`, when run, then `tarn/SKILL.md` is written into each existing directory among `~/.claude/skills` (or `$CLAUDE_CONFIG_DIR/skills`), `~/.codex/skills` (or `$CODEX_HOME/skills`) and `~/.agents/skills`
+- [ ] Given the installed `SKILL.md`, when read, then its body tells the agent to run `tarn __internal skill`
+- [ ] Given `tarn __internal skill`, when run, then every tarn command it names exists in `tarn --help`
+- [ ] Given a `tarn` skill that tarn did not install, when `tarn skill setup --yes` runs, then that skill's files are unchanged
+- [ ] Given a `tarn` skill that tarn did not install, when `tarn skill setup --yes` runs, then the output reports it as a conflict
+- [ ] Given `tarn skill remove --yes`, when run, then only files tarn installed are removed
+
+## Files NOT to Modify
+
+- `~/.cargo/config.toml`, except through `tarn init --yes`: it is the user's configuration. The only edits allowed are the keys in US-006 and US-007, always preceded by a backup file written next to it.
+- Files inside a managed build-dir, except under the rules of US-016, US-017, US-018 and US-024:
+  - replacing an output with a same-bytes clone that keeps mtime and permissions;
+  - deleting a whole build-dir, unit directory or incremental directory.
+- Any path outside the tarn root, except:
+  - `~/.cargo/config.toml` and its backup;
+  - the `tarn` skill directories that `tarn skill setup` creates.
+
+## Open Questions
+
+- Should the worktrees themselves move to the Dev Drive? Cargo uplifts final artifacts from build-dir to target-dir by hardlink only on the same volume, so with worktrees on `C:` each `.exe` and `.pdb` is copied. The answer depends on the owner's workflow. It changes the gain, not the design.
+
+## Changelog
+
+- 2026-12-14: Initial PRD.
+  - kache, rustc and Cargo sources were read locally and spot-checked.
+  - The agent-interface and language research was verified against primary sources.
+  - Rex was analyzed from its binary's strings, the output of `rex api`, and its public docs. No decompiler was available, so Rex internals beyond those sources are unverified.
+- 2026-12-14: Revised after the rubric review:
+  - defined tarn root, accounted bytes, budget and idle worktree;
+  - moved deduplication after GC so that the disk goal does not depend on it;
+  - split the multi-OS stories;
+  - added Windows job-object breakaway (`cargo/src/util/job.rs:63-105`);
+  - listed every default as an assumption.
+- 2026-12-14: Second revision after the rubric recheck:
+  - added the API method list and the `__internal` entry points;
+  - split the Linux and macOS stories;
+  - fixed the walk-up rule for registry dependencies;
+  - added the A5 threshold;
+  - renumbered the stories to US-001..US-029.
+- 2026-12-14: Third revision: US-007 now follows the A5 verdict from US-008; US-027 waits for `gc.apply` (US-018); clone spikes gate clone stories per OS. Status set to READY.
+[/PRD]
+- 2026-12-14: EP-001 implemented (US-001 to US-006 in review, US-007 blocked on US-008):
+  - US-004: the 5 ms p50 overhead bound was replaced, with the owner's approval, by "at most 1 ms above a minimal passthrough wrapper measured in the same run". Measured on the primary machine: an empty executable starts in about 4 ms, a five-line passthrough wrapper adds 5.7-5.8 ms, and tarn matches it (6.24 ms against 6.10 ms). A7 updated. The C runtime is linked statically on Windows (`.cargo/config.toml`), which cut about 1 ms.
+  - US-002: the "`next:` runs as printed" criterion now covers `next:` lines naming a tarn command, because US-006 prints a shell deletion command there.
+  - US-005: a `build.build-dir` holding `{workspace-root}` is per-worktree too, so it is not reported as `shared-build-dir` (it gets `unmanaged-build-dir` instead).
+  - US-003: `tarn init --root PATH` needs no extra state file: the root is read back from the `build.build-dir` that init writes into the global Cargo config. Precedence: `TARN_ROOT`, that value, then the platform default. `tarn init --yes` also persists the A7 default budget.
+  - US-006: added a guard found while previewing on the primary machine: `tarn init --yes` refuses (`binary_in_target_dir`) when the running tarn binary lives inside the `build.target-dir` it removes, because deleting that directory would break every build. Install tarn elsewhere first (`cargo install --path .`).
+  - US-007: trim-paths gating, `--no-trim-paths`, `--keep-debuginfo` and kept user keys are implemented and tested. The three A5-dependent criteria stay open until US-008 sets `A5_DEBUGINFO_VERDICT` in `src/init.rs`.
+  - Doctor findings beyond the PRD list: `wrapper-missing`, `foreign-wrapper` (warnings), `cargo-config-invalid` (error), `cargo-version-unknown` (warning).
+- 2026-12-14: A5 measured ahead of the rest of US-008, with the owner's approval, to unblock US-007:
+  - Verdict A5 true: Paneflow's debug build-dir went from 7.68 GB to 4.12 GB (-46%) and its target-dir from 0.94 GB to 0.38 GB (-60%), cargo 1.100.0, one cold build per variant (`docs/spikes/us-008-a5.md`). `tarn init` now writes both debug settings, with the trade-off named in its preview.
+  - US-008 stays in progress: the A1 criteria (identical bytes with and without `trim-paths`) need a cargo 1.101 beta or nightly.
+  - Definition corrected: `{workspace-path-hash}` expands to two directory levels, so a managed build-dir sits two levels under `<tarn root>/build/`. Found through an intermittent test failure (two worktrees sharing the first level, about 1 in 256). EP-003 and EP-004 must walk two levels.
+  - EP-001 moved to IN_REVIEW.
+- 2026-12-14: EP-001 reviewed and certified DONE (US-001 to US-007):
+  - Fixed (US-005): `tarn doctor` reported "ok" when `build.rustc-wrapper` named a file that no longer exists, although every cargo build then fails to start (reproduced with cargo 1.100.1). It now reports the error `wrapper-not-found`, resolving the value as Cargo does (paths relative to the config file, bare names on `PATH`).
+  - Fixed (US-006): `tarn init --yes` wrote the config while `RUSTC_WRAPPER` or `CARGO_BUILD_RUSTC_WRAPPER` named another wrapper, which overrides the file, so tarn would never run. It now refuses with `foreign_wrapper`, naming the variable, like a foreign wrapper in the file.
+  - Fixed (US-006): a symlinked `~/.cargo/config.toml` (dotfile managers) was replaced by a regular file. Init now writes through the link; the backup still sits next to the link.
+  - Added (US-006): `tarn init` warns when the running tarn binary sits in Cargo build output (a `.cargo-lock` beside it), since `cargo clean` would delete it and break every build. `wrapper-not-found` catches the aftermath.
+  - US-007 is certified although US-008 is still in progress: it depends only on the A5 verdict, which US-008 already recorded.
