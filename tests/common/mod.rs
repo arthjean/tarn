@@ -240,3 +240,74 @@ pub fn split_command(cmd: &str) -> Vec<String> {
     }
     out
 }
+
+pub fn fake_rustc(sb: &Sandbox) -> PathBuf {
+    let dir = sb.dir.join("fake-rustc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+    if !path.exists() {
+        std::fs::copy(fake_tool(), &path).unwrap();
+    }
+    path
+}
+
+pub const BUILD_DIR_ID: &str = "ab/cdef0123456789";
+
+impl Sandbox {
+    pub fn build_dir(&self, id: &str) -> PathBuf {
+        id.split('/')
+            .fold(self.root().join("build"), |p, part| p.join(part))
+    }
+
+    pub fn unit(&self, id: &str, unit: &str) -> PathBuf {
+        let dir = unit
+            .split('/')
+            .fold(self.build_dir(id), |p, part| p.join(part));
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::create_dir_all(dir.join("fingerprint")).unwrap();
+        dir
+    }
+
+    pub fn workspace(&self, name: &str) -> PathBuf {
+        let ws = self.work().join(name);
+        std::fs::create_dir_all(ws.join("app/src")).unwrap();
+        std::fs::create_dir_all(ws.join(".git")).unwrap();
+        std::fs::write(ws.join("Cargo.lock"), "version = 4\n").unwrap();
+        ws
+    }
+
+    pub fn compile(&self, manifest_dir: Option<&Path>, args: &[String]) -> Run {
+        let mut cmd = Command::new(tarn_exe());
+        self.isolate(&mut cmd);
+        cmd.arg(fake_rustc(self)).args(args);
+        cmd.env_remove("CARGO_MANIFEST_DIR");
+        if let Some(m) = manifest_dir {
+            cmd.env("CARGO_MANIFEST_DIR", m);
+        }
+        Run::from(cmd.output().unwrap())
+    }
+}
+
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+pub fn unix_of_rfc3339(text: &str) -> i64 {
+    let (date, clock) = text.trim_end_matches('Z').split_once('T').unwrap();
+    let d: Vec<i64> = date.split('-').map(|p| p.parse().unwrap()).collect();
+    let c: Vec<i64> = clock.split(':').map(|p| p.parse().unwrap()).collect();
+    let (y, m) = if d[1] <= 2 {
+        (d[0] - 1, d[1] + 9)
+    } else {
+        (d[0], d[1] - 3)
+    };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d[2] - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + c[0] * 3600 + c[1] * 60 + c[2]
+}

@@ -17,7 +17,7 @@ cargo test --all-targets
 ```
 
 - `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the PRD Changelog.
-- `tests/overhead.rs` times the wrapper against a minimal passthrough wrapper (R3.1). It stays in its own test binary so no other test competes for the CPU while it measures.
+- `tests/overhead.rs` times the wrapper against a minimal passthrough wrapper (R3.1), on a `rustc -vV` call, which records nothing, and on a recorded compilation whose root comes from the Cargo config, as in production. It stays in its own test binary, and a lock runs its two tests one at a time, so nothing competes for the CPU while it measures.
 
 ## Work plan
 
@@ -27,13 +27,13 @@ Work is planned in `tasks/prd-tarn.md` (epics `EP-NNN`, stories `US-NNN`) and tr
 
 Cargo runs `tarn <rustc> <args>` for every compilation, so this path is the hot loop.
 
-- `main` dispatches to the wrapper before anything else, and the wrapper reads no configuration and touches no tarn root before rustc runs. Whatever it adds is paid on every compilation (R3.1) and can change a build's outcome (R1.1, R1.2).
-- A call is a wrapper call when its first argument is a path named `rustc` or `clippy-driver`, or any existing file. Cargo puts a workspace wrapper such as `clippy-driver` first. Subcommand names are never wrapper calls: add every new subcommand to `SUBCOMMANDS` in `src/wrapper.rs`, or a file of that name in the working directory turns `tarn <name>` into a wrapper call.
+- `main` dispatches to the wrapper before anything else, and the wrapper reads no configuration and touches no tarn root before rustc starts. Whatever it adds is paid on every compilation (R3.1) and can change a build's outcome (R1.1, R1.2).
+- While rustc runs, the wrapper prepares the record (`src/record.rs`): its own unit from `--out-dir`, the units named by `-L` and `--extern`, read through Cargo's `@argfile` response files too, and an empty file in `<tarn root>/spool/`. After rustc exits it only writes that file, one JSON line. It never opens `index.sqlite`: opening SQLite alone costs about 1 ms on Windows, the whole R3.1 margin. Every `Index::open` ingests the spool, so readers see every finished compilation. The wrapper prints nothing and keeps rustc's exit code; a recording failure only appends a line to `<tarn root>/errors.log`, which `tarn status` counts as `errors_total` (R1.2).- A call is a wrapper call when its first argument is a path named `rustc` or `clippy-driver`, or any existing file. Cargo puts a workspace wrapper such as `clippy-driver` first. Subcommand names are never wrapper calls: add every new subcommand to `SUBCOMMANDS` in `src/wrapper.rs`, or a file of that name in the working directory turns `tarn <name>` into a wrapper call.
 - `.cargo/config.toml` links the C runtime statically on Windows: skipping the vcruntime DLL load saved about 1 ms per compilation. `tests/common` builds its fake tools with the same linkage, so the overhead comparison stays fair.
 
 ## Commands and output
 
-Every command returns through `src/output.rs`, which owns the output contract of US-002: the verdict on the first line, TOON for lists of uniform records, a final `next:` line for the follow-up, a 200-line cap lifted by `--all`, and with `--json` one object holding `schema_version`, `command`, and `ok`. The exit codes (0, 1, 2) and the JSON shape are public: bump `schema_version` on any breaking change. Values read from files pass through its sanitizer (R5.1).
+Every command goes through the method catalog in `src/api.rs`, so `tarn <command>` and `tarn api call <method>` share one handler and one schema; a new command is a new method there first. Every command returns through `src/output.rs`, which owns the output contract of US-002: the verdict on the first line, TOON for lists of uniform records, a final `next:` line for the follow-up, a 200-line cap lifted by `--all`, and with `--json` one object holding `schema_version`, `command`, and `ok`. The exit codes (0, 1, 2) and the JSON shape are public: bump `schema_version` on any breaking change. Values read from files pass through its sanitizer (R5.1).
 
 The tarn root resolves from `TARN_ROOT`, then from the `build.build-dir` that `tarn init` wrote into the global Cargo config, then the platform default. That Cargo key is the single source of truth for the root.
 

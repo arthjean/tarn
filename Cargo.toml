@@ -7,6 +7,7 @@ description = "Bounded, isolated Rust build artifacts for agent workloads"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml_edit = "0.25.21"

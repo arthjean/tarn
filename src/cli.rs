@@ -3,9 +3,10 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
+use serde_json::{Map, Value, json};
 
 use crate::output::{self, Ctx, Exit, TarnError};
-use crate::{config, doctor, init};
+use crate::{api, init};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -47,6 +48,40 @@ enum Command {
         about = "Read or change tarn settings (keys: root, budget)"
     )]
     Config(ConfigCmd),
+    #[command(
+        about = "Show the budget, accounted bytes and every worktree build-dir with its state"
+    )]
+    Status,
+    #[command(about = "Explain why tarn keeps a path or would delete it")]
+    Explain {
+        #[arg(help = "A file or directory, usually inside a managed build-dir")]
+        path: PathBuf,
+    },
+    #[command(
+        subcommand,
+        about = "Self-describing API: list methods, describe one, call one"
+    )]
+    Api(ApiCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum ApiCmd {
+    #[command(about = "List every method with a one-line description")]
+    List,
+    #[command(about = "Print a method's input and output schemas, examples and error codes")]
+    Describe {
+        #[arg(help = "Method name, such as units.list")]
+        method: String,
+    },
+    #[command(
+        about = "Call a method with a JSON object, name=value pairs, or - to read JSON from stdin"
+    )]
+    Call {
+        #[arg(help = "Method name, such as units.list")]
+        method: String,
+        #[arg(help = "Input: one JSON object, name=value pairs, or -")]
+        input: Vec<String>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -127,6 +162,11 @@ pub fn main(args: Vec<std::ffi::OsString>) -> ExitCode {
         Command::Doctor => "doctor",
         Command::Config(ConfigCmd::Get { .. }) => "config.get",
         Command::Config(ConfigCmd::Set { .. }) => "config.set",
+        Command::Status => "status",
+        Command::Explain { .. } => "explain",
+        Command::Api(ApiCmd::List) => "api.list",
+        Command::Api(ApiCmd::Describe { .. }) => "api.describe",
+        Command::Api(ApiCmd::Call { method, .. }) => method.as_str(),
     };
     let ctx = Ctx {
         json: cli.json,
@@ -142,9 +182,28 @@ pub fn main(args: Vec<std::ffi::OsString>) -> ExitCode {
             no_trim_paths: a.no_trim_paths,
             keep_debuginfo: a.keep_debuginfo,
         }),
-        Command::Doctor => doctor::run(),
-        Command::Config(ConfigCmd::Get { key }) => config::get(&key),
-        Command::Config(ConfigCmd::Set { key, value }) => config::set(&key, &value),
+        Command::Doctor => api::invoke("doctor.run", Map::new()),
+        Command::Config(ConfigCmd::Get { key }) => {
+            api::invoke("config.get", object(json!({ "key": key })))
+        }
+        Command::Config(ConfigCmd::Set { key, value }) => {
+            api::invoke("config.set", object(json!({ "key": key, "value": value })))
+        }
+        Command::Status => api::invoke("status", Map::new()),
+        Command::Explain { path } => api::invoke(
+            "explain.path",
+            object(json!({ "path": path.display().to_string() })),
+        ),
+        Command::Api(ApiCmd::List) => api::list(),
+        Command::Api(ApiCmd::Describe { method }) => api::describe(&method),
+        Command::Api(ApiCmd::Call { method, input }) => api::call(&method, &input),
     };
     ExitCode::from(output::emit(&ctx, result) as u8)
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
 }

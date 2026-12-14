@@ -1,10 +1,17 @@
+mod api;
 mod cargo_config;
 mod cli;
 mod config;
 mod doctor;
+mod index;
 mod init;
+mod inventory;
+mod managed;
 mod output;
+mod record;
+mod schema;
 mod size;
+mod time;
 mod toolchain;
 mod toon;
 mod volume;

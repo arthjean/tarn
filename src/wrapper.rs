@@ -2,7 +2,11 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-const SUBCOMMANDS: &[&str] = &["init", "doctor", "config", "help"];
+use crate::record;
+
+const SUBCOMMANDS: &[&str] = &[
+    "init", "doctor", "config", "status", "explain", "api", "help",
+];
 
 pub fn is_wrapper_invocation(first: &OsString) -> bool {
     let Some(text) = first.to_str() else {
@@ -20,13 +24,28 @@ pub fn is_wrapper_invocation(first: &OsString) -> bool {
 }
 
 pub fn run(program: &OsString, args: &[OsString]) -> ExitCode {
-    match Command::new(program).args(args).status() {
-        Ok(status) => std::process::exit(exit_code(&status)),
+    let mut rustc = match Command::new(program).args(args).spawn() {
+        Ok(child) => child,
         Err(e) => {
             eprintln!("tarn: cannot start {}: {e}", Path::new(program).display());
-            ExitCode::from(1)
+            return ExitCode::from(1);
         }
+    };
+    std::panic::set_hook(Box::new(|_| {}));
+    let pending = std::panic::catch_unwind(|| record::prepare(args))
+        .ok()
+        .flatten();
+    let code = match rustc.wait() {
+        Ok(status) => exit_code(&status),
+        Err(e) => {
+            eprintln!("tarn: lost {}: {e}", Path::new(program).display());
+            1
+        }
+    };
+    if let Some(p) = pending {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.commit()));
     }
+    std::process::exit(code)
 }
 
 #[cfg(unix)]
