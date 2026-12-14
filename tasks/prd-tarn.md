@@ -137,7 +137,7 @@ The epics ship in that order: isolation first, then evidence and collection, whi
 
 **Assumptions (unvalidated):**
 - **A0:** the "about 500 GB a day" baseline is the owner's statement. It is not measured.
-- **A1** (high risk, US-008): with `trim-paths = "all"`, a workspace crate built in two worktrees at the same commit produces byte-identical `.rlib` and `.rmeta` files. This is inferred from `trim_paths.rs:126-145` and `rustc_span/src/lib.rs:332-344`, but untested.
+- **A1** (validated false on 2026-12-14, US-008, raw numbers in the Changelog: 4.45% of workspace-member bytes identical): with `trim-paths = "all"`, a workspace crate built in two worktrees at the same commit produces byte-identical `.rlib` and `.rmeta` files. The `.rmeta` files match (92.6%), but every member `.rlib` differs, because incremental compilation names its object files after the session.
 - **A2** (high risk, US-009): Cargo 1.100 passes every transitive dependency's unit directory to rustc as `-L dependency=` or `--extern`, so a rebuilt crate reveals its whole dependency closure.
 - **A3** (high risk, US-010, US-011, US-012): two claims about replacing a build-dir file with a same-bytes clone that keeps its mtime and permissions.
   - It keeps Cargo's fingerprints fresh.
@@ -341,12 +341,12 @@ This epic tests the high-risk assumptions before any code depends on them. Each 
 **Dependencies:** Blocked by US-006
 
 **Acceptance Criteria:**
-- [ ] Given two Paneflow worktrees at one commit built with `trim-paths = "all"` into separate build-dirs, when compared, then the report gives the share of eligible bytes (files at least one cluster in size under `out/`) with identical BLAKE3 for registry and git dependencies
-- [ ] Given the same pair, when compared, then the report gives that share for workspace members
-- [ ] Given the same pair built without `trim-paths`, when compared, then the report gives both shares again
+- [x] Given two Paneflow worktrees at one commit built with `trim-paths = "all"` into separate build-dirs, when compared, then the report gives the share of eligible bytes (files at least one cluster in size under `out/`) with identical BLAKE3 for registry and git dependencies (Changelog, US-008 A1 entry: 66.83%)
+- [x] Given the same pair, when compared, then the report gives that share for workspace members (4.45%)
+- [x] Given the same pair built without `trim-paths`, when compared, then the report gives both shares again (46.40% and 0.20%)
 - [x] Given one worktree built with and without the debug settings named in A5, when compared, then the report gives both build-dir sizes (Changelog, 2026-12-14 A5 entry: 7.68 GB baseline, 4.12 GB with the A5 settings)
-- [ ] Given cargo 1.101 is not yet released, when the spike runs, then the report names the beta or nightly toolchain used
-- [ ] Given the workspace-member share is below 20%, when the verdict is written, then A1 is marked false
+- [x] Given cargo 1.101 is not yet released, when the spike runs, then the report names the beta or nightly toolchain used (`nightly-2026-11-20`, cargo 1.102.0-nightly)
+- [x] Given the workspace-member share is below 20%, when the verdict is written, then A1 is marked false (applied: 4.45%)
 - [x] Given the debug settings shrink the build-dir by less than 20%, when the verdict is written, then A5 is marked false (applied: -46%, so A5 is marked true)
 
 #### US-009: Prove dependency liveness from rustc arguments
@@ -743,3 +743,26 @@ Every macOS-specific story, gathered at the end of the plan on 2026-12-14 at the
   - EP-002 reports are now Changelog entries instead of files under `docs/spikes/`; the Definition of Done and US-008's A5 criterion are reworded accordingly.
   - The A5 report (`docs/spikes/us-008-a5.md`) and its measurement script were folded into the A5 entry above, then deleted.
 - 2026-12-14: EP-002 restructured at the owner's request: every macOS story (US-012, US-022) moved to a new final epic, EP-007. The EP-002 and EP-005 Definitions of Done no longer name macOS.
+- 2026-12-14: US-008 A1 report. Verdict **A1 false**: 4.45% of workspace-member eligible bytes are identical across two worktrees with `trim-paths = "all"`, under the 20% threshold. Registry and git dependencies reach 66.83%.
+  - Setup: Paneflow at `f5c81cb706f6eb31a7b58963dc3ecef8f216c9df` (the A5 commit), extracted twice with `git archive` into two directories with different paths, its untracked prebuilt native libraries copied into each. Toolchain `nightly-2026-11-20` (`cargo 1.102.0-nightly (f93c676e3 2026-11-15)`, `rustc 1.102.0-nightly (6905905bb 2026-11-19)`), because cargo 1.101 is not released; `profile.dev.trim-paths` is accepted there without a `-Z` flag. Windows 11, x86_64-pc-windows-msvc, NTFS with 4096-byte clusters, 16 logical CPUs. Each build ran `cargo build --locked --offline` from a cold build-dir, with its own `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR`, and with the profile `tarn init` writes: `debug = "line-tables-only"`, `package."*".debug = false`, plus `trim-paths = "all"` for the first pair. Build times: 103 s and 111 s with `trim-paths`, 119 s and 109 s without.
+  - Method: eligible files are those of at least 4096 bytes with an `out` path component; a file is a member's when its `build/<package>` directory names a workspace package. Each file of the first build-dir is hashed with BLAKE3 and compared with the file at the same relative path in the second. Matching by content anywhere in the second build-dir gave exactly the same bytes in every case.
+  - Raw numbers:
+
+    | Pair | Class | Eligible bytes | Identical bytes | Share |
+    |---|---|---:|---:|---:|
+    | `trim-paths` | dependencies | 1,285,921,265 | 859,337,075 | 66.83% |
+    | `trim-paths` | members | 671,785,333 | 29,869,637 | 4.45% |
+    | no `trim-paths` | dependencies | 1,286,765,614 | 597,115,541 | 46.40% |
+    | no `trim-paths` | members | 672,960,721 | 1,346,384 | 0.20% |
+    | `trim-paths`, members rebuilt with `incremental = false` | members | 630,317,227 | 231,933,722 | 36.80% |
+
+    | Pair | Class | `.rlib` identical | `.rmeta` identical | other files identical |
+    |---|---|---:|---:|---:|
+    | `trim-paths` | dependencies | 92.3% of 437,650,366 | 97.2% of 468,171,599 | 0.1% of 380,099,300 |
+    | `trim-paths` | members | 0.0% of 218,253,066 | 92.6% of 30,812,970 | 0.3% of 422,719,297 |
+    | no `trim-paths` | dependencies | 52.6% of 437,750,622 | 78.2% of 468,757,036 | 0.1% of 380,257,956 |
+    | no `trim-paths` | members | 0.0% of 218,915,478 | 0.0% of 30,865,054 | 0.3% of 423,180,189 |
+    | `trim-paths`, `incremental = false` | members | 97.6% of 207,030,302 | 97.4% of 29,309,892 | 0.3% of 393,977,033 |
+
+  - Cause of the member gap: a member `.rlib` differs only in its archive's object names, which carry the incremental session suffix (`paneflow_minisign-6b158a6b7271ab71.0or2xbbf4jk9ngigwayxhfh2y.16w208b.rcgu.o` in one worktree, `.1tuf495.rcgu.o` in the other); the object bytes match. With `incremental = false` (only the 27 member units recompile, under new unit hashes), 97.6% of member `.rlib` bytes become identical. The rest of the member bytes are `.pdb` and `.exe` files, which never match. Dependency files that differ are build-script executables and their `.pdb`, `.dll`, `.o`, `.a` and `.lib` files from C code, which `trim-paths` does not remap.
+  - Consequence, per the Risks table: US-024 deduplicates only registry and git dependencies. Turning incremental compilation off for members would lift their share to 36.8%, at the cost of slower member rebuilds; that is a product decision for the owner, not taken here.
