@@ -138,7 +138,7 @@ The epics ship in that order: isolation first, then evidence and collection, whi
 **Assumptions (unvalidated):**
 - **A0:** the "about 500 GB a day" baseline is the owner's statement. It is not measured.
 - **A1** (validated false on 2026-12-14, US-008, raw numbers in the Changelog: 4.45% of workspace-member bytes identical): with `trim-paths = "all"`, a workspace crate built in two worktrees at the same commit produces byte-identical `.rlib` and `.rmeta` files. The `.rmeta` files match (92.6%), but every member `.rlib` differs, because incremental compilation names its object files after the session.
-- **A2** (high risk, US-009): Cargo 1.100 passes every transitive dependency's unit directory to rustc as `-L dependency=` or `--extern`, so a rebuilt crate reveals its whole dependency closure.
+- **A2** (validated false on 2026-12-14, US-009, raw numbers in the Changelog): Cargo 1.100 passes every transitive dependency's unit directory to rustc as `-L dependency=` or `--extern`, so a rebuilt crate reveals its whole dependency closure. The arguments name every library unit the crate links, but no build-script compile unit and not the host-only dependencies of its proc-macros.
 - **A3** (high risk, US-010, US-011, US-012): two claims about replacing a build-dir file with a same-bytes clone that keeps its mtime and permissions.
   - It keeps Cargo's fingerprints fresh.
   - Accounted bytes track the volume's real free-space change within 5 percentage points.
@@ -356,12 +356,12 @@ This epic tests the high-risk assumptions before any code depends on them. Each 
 **Dependencies:** Blocked by US-004
 
 **Acceptance Criteria:**
-- [ ] Given Paneflow's main binary crate rebuilt through a logging wrapper, when logged, then the report lists the unit directories named in `-L dependency=` and `--extern`
-- [ ] Given the same build, when the build-dir is listed, then the report lists the units in the binary's dependency closure from `cargo tree`
-- [ ] Given both lists, when compared, then the report states how many closure units are missing from the arguments
-- [ ] Given at least one missing unit, when the verdict is written, then A2 is marked false
-- [ ] Given A2 marked false, when the report ends, then it names atime arming as the fallback
-- [ ] Given `cargo check` and `cargo build` in the same worktree, when both are logged, then the report states whether their unit sets overlap
+- [x] Given Paneflow's main binary crate rebuilt through a logging wrapper, when logged, then the report lists the unit directories named in `-L dependency=` and `--extern` (Changelog, US-009 entry: 396 and 90, counted by kind rather than listed one by one)
+- [x] Given the same build, when the build-dir is listed, then the report lists the units in the binary's dependency closure from `cargo tree` (661 units, by kind)
+- [x] Given both lists, when compared, then the report states how many closure units are missing from the arguments (206 by package name; 149 on the exact unit graph)
+- [x] Given at least one missing unit, when the verdict is written, then A2 is marked false (applied)
+- [x] Given A2 marked false, when the report ends, then it names atime arming as the fallback
+- [x] Given `cargo check` and `cargo build` in the same worktree, when both are logged, then the report states whether their unit sets overlap (they share 42 units, none compiled by both)
 
 #### US-010: Prove clone replacement on Windows
 **Description:** As the tarn author, I want to prove on a Windows Dev Drive that same-bytes clones keep Cargo fresh and save real space so that EP-005 rests on fact.
@@ -766,3 +766,10 @@ Every macOS-specific story, gathered at the end of the plan on 2026-12-14 at the
 
   - Cause of the member gap: a member `.rlib` differs only in its archive's object names, which carry the incremental session suffix (`paneflow_minisign-6b158a6b7271ab71.0or2xbbf4jk9ngigwayxhfh2y.16w208b.rcgu.o` in one worktree, `.1tuf495.rcgu.o` in the other); the object bytes match. With `incremental = false` (only the 27 member units recompile, under new unit hashes), 97.6% of member `.rlib` bytes become identical. The rest of the member bytes are `.pdb` and `.exe` files, which never match. Dependency files that differ are build-script executables and their `.pdb`, `.dll`, `.o`, `.a` and `.lib` files from C code, which `trim-paths` does not remap.
   - Consequence, per the Risks table: US-024 deduplicates only registry and git dependencies. Turning incremental compilation off for members would lift their share to 36.8%, at the cost of slower member rebuilds; that is a product decision for the owner, not taken here.
+- 2026-12-14: US-009 report. Verdict **A2 false**: the rustc arguments of a rebuilt crate name every library unit it links, but not the build-script units of its dependencies nor the host-only dependencies of its proc-macros. Fallback for those units: kache's atime arming (`kache/src/unit_prune.rs:1-47`).
+  - Setup: Paneflow at `f5c81cb`, extracted with `git archive` as for US-008; `cargo 1.100.0 (3acc79c0c 2026-11-05)` pinned by Paneflow; default dev profile; own build-dir and target-dir. A logging `RUSTC_WRAPPER` recorded every rustc call: a cold `cargo build` (667 calls, 605 units), then `src-app/src/main.rs` touched and `cargo build -v` (1 call: the `paneflow` binary of `paneflow-app`), then `cargo check` (504 calls). `cargo tree -p paneflow-app -e normal` gives the closure: 445 packages.
+  - Finding for US-014: on Windows, Cargo 1.100 passes long argument lists through a response file (`@C:\Users\...\Temp\cargo-argfile.XXXX`, one argument per line), deleted when the build ends. The binary's whole argument list arrived that way. A recorder that reads only `argv` sees no dependency at all; it must read the response file while rustc runs.
+  - Arguments of the binary: `-L dependency=` names 396 unit directories, `--extern` 90, `-L native=` 21 (build-script `out` directories with native libraries); no named unit lies outside the closure.
+  - Closure units in the build-dir (units created by the build, before `cargo check` ran), matched by package name: 661 = 468 library, 28 proc-macro, 84 build-script compile, 73 build-script run, 8 binary. Missing from the arguments: 206 = 60 library, 2 proc-macro, 84 build-script compile, 52 build-script run, 8 binary. Name matching over-counts, because a package compiled for both host and target has two units.
+  - Exact unit graph, rebuilt from the `--extern` edges of every call in the cold build: the binary's target-side closure holds 434 units (libraries plus the proc-macro units themselves), and all 434 are named. Missing: the 21 host-only units that proc-macros depend on, and 128 of the 149 build-script units of closure packages (79 compile units, none named; 70 run units, 21 named through `-L native=`).
+  - `cargo check` against `cargo build` in the same worktree: no unit is compiled by both (504 and 605 compiled units, disjoint). They share 42 units that one compiles and the other names in its arguments: 20 libraries, 3 proc-macros and 19 build-script run directories.

@@ -174,12 +174,12 @@
       "id": "US-009",
       "title": "Prove dependency liveness from rustc arguments",
       "epic": "EP-002",
-      "status": "TODO",
+      "status": "IN_REVIEW",
       "priority": "P0",
       "blocked_by": [
         "US-004"
       ],
-      "started_at": null,
+      "started_at": "2026-12-14T15:34:41.000Z",
       "completed_at": null,
       "reviewed_at": null
     },
