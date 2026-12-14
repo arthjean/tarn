@@ -1,10 +1,3 @@
-//! Shared helpers: an isolated sandbox per test, so that no test reads or
-//! writes the developer's real Cargo config or tarn root.
-//!
-//! Sandboxes live under `<repo>/.test-tmp`, not under the home directory:
-//! Cargo reads `.cargo/config.toml` in every ancestor of the working
-//! directory, and the home directory holds the real `~/.cargo`.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -18,10 +11,6 @@ pub fn tarn_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_tarn"))
 }
 
-/// Test double for `cargo` and `rustc`:
-/// - `FAKE_STDOUT`: a line to print on stdout;
-/// - `FAKE_ECHO_ARGS`: when set, print each argument in Rust debug form, one per line;
-/// - `FAKE_EXIT`: the exit code (default 0).
 const FAKE_TOOL_SRC: &str = r#"
 fn main() {
     if let Ok(line) = std::env::var("FAKE_STDOUT") { println!("{line}"); }
@@ -33,7 +22,6 @@ fn main() {
 }
 "#;
 
-/// The smallest possible rustc wrapper: the floor any wrapper pays.
 pub const MINIMAL_WRAPPER_SRC: &str = r#"
 fn main() {
     let a: Vec<_> = std::env::args_os().collect();
@@ -44,8 +32,6 @@ fn main() {
 
 static TOOLS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
-/// Compile a one-file Rust program once per test process, with the same
-/// C runtime linkage as tarn (see .cargo/config.toml).
 pub fn compile_tool(name: &str, src: &str) -> PathBuf {
     let mut tools = TOOLS.lock().unwrap();
     if let Some((_, p)) = tools.iter().find(|(n, _)| n == name) {
@@ -131,8 +117,6 @@ impl Sandbox {
         std::fs::write(self.cargo_config(), text).unwrap();
     }
 
-    /// Point a command at the sandbox: Cargo home, tarn root, home and
-    /// data directories, with every inherited build override removed.
     pub fn isolate(&self, cmd: &mut Command) {
         let real_rustup = std::env::var_os("RUSTUP_HOME")
             .map(PathBuf::from)
@@ -164,7 +148,6 @@ impl Sandbox {
         Run::from(self.tarn(args).output().unwrap())
     }
 
-    /// A directory holding a fake `cargo` that prints `cargo <version>`.
     pub fn fake_cargo_dir(&self, version: &str) -> PathBuf {
         let dir = self.dir.join(format!("fake-cargo-{version}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -176,7 +159,6 @@ impl Sandbox {
         dir
     }
 
-    /// Run tarn with only a fake cargo of `version` on PATH.
     pub fn run_with_cargo(&self, version: &str, args: &[&str]) -> Run {
         let dir = self.fake_cargo_dir(version);
         let mut cmd = self.tarn(args);
@@ -220,7 +202,6 @@ impl Run {
         self.stdout.lines().collect()
     }
 
-    /// The command after the final `next: ` line, if any.
     pub fn next(&self) -> Option<String> {
         self.lines()
             .last()
@@ -229,8 +210,6 @@ impl Run {
     }
 }
 
-/// Split a `next:` command the way a shell would, for the simple quoting
-/// tarn emits (single quotes, doubled to escape).
 pub fn split_command(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

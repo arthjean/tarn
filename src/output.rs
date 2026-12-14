@@ -1,24 +1,13 @@
-//! The output contract shared by every command (US-002).
-//!
-//! Text mode: the first stdout line is a one-line verdict, lists of uniform
-//! records are printed in TOON, and a suggested follow-up is a final line
-//! starting with `next: `. Text output is capped at [`TEXT_LINE_CAP`] lines
-//! unless `--all` is given. JSON mode (`--json`): stdout is one JSON object
-//! holding `schema_version`, `command` and `ok`.
-
 use std::io::Write;
 
 use serde_json::{Map, Value, json};
 
 use crate::toon;
 
-/// Version of the JSON envelope. Bump on any breaking change to its shape.
 pub const SCHEMA_VERSION: u64 = 1;
 
-/// Maximum number of text lines printed without `--all` (A7).
 pub const TEXT_LINE_CAP: usize = 200;
 
-/// Process exit codes. They are part of the public contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     Ok = 0,
@@ -26,14 +15,10 @@ pub enum Exit {
     Usage = 2,
 }
 
-/// A block of text output after the verdict.
 #[derive(Debug, Clone)]
 pub enum Block {
-    /// One line of text. Must not contain a newline.
     Line(String),
-    /// Verbatim multi-line text, such as a file preview.
     Raw(String),
-    /// A list of uniform records, printed in TOON.
     Table {
         name: String,
         fields: Vec<String>,
@@ -41,17 +26,12 @@ pub enum Block {
     },
 }
 
-/// The result of a command that ran to completion.
 #[derive(Debug, Clone, Default)]
 pub struct Outcome {
     pub verdict: String,
     pub blocks: Vec<Block>,
     pub next: Option<String>,
-    /// Fields merged into the JSON envelope.
     pub data: Map<String, Value>,
-    /// Set when the command completed but its result is a failure, such as
-    /// `tarn doctor` finding an error. The text output is still printed on
-    /// stdout; the process exits 1 and JSON carries `ok: false`.
     pub failure: Option<(&'static str, String)>,
 }
 
@@ -79,7 +59,6 @@ impl Outcome {
     }
 }
 
-/// A command failure: a stable machine-readable code and a human message.
 #[derive(Debug, Clone)]
 pub struct TarnError {
     pub code: &'static str,
@@ -121,19 +100,15 @@ impl From<std::io::Error> for TarnError {
     }
 }
 
-/// How the current invocation wants its output.
 #[derive(Debug, Clone)]
 pub struct Ctx {
     pub json: bool,
     pub all: bool,
-    /// Dotted command name used in the JSON envelope, such as `config.get`.
     pub command: String,
-    /// The arguments after the program name, used to build the `--all` hint.
     pub invocation: Vec<String>,
 }
 
 impl Ctx {
-    /// The current command line, with `--all` appended, as a `next:` hint.
     fn rerun_with_all(&self) -> String {
         let mut parts = vec!["tarn".to_owned()];
         parts.extend(self.invocation.iter().map(|a| shell_quote(a)));
@@ -142,7 +117,6 @@ impl Ctx {
     }
 }
 
-/// Quote an argument so that a POSIX shell and PowerShell both read it back.
 pub fn shell_quote(arg: &str) -> String {
     let plain = !arg.is_empty()
         && arg
@@ -155,9 +129,6 @@ pub fn shell_quote(arg: &str) -> String {
     }
 }
 
-/// Replace control characters other than newline and tab, so that text taken
-/// from untrusted files (a repository's Cargo config) never reaches the
-/// terminal as a command sequence. JSON output keeps exact values.
 pub fn sanitize(text: &str) -> String {
     text.chars()
         .map(|c| {
@@ -170,7 +141,6 @@ pub fn sanitize(text: &str) -> String {
         .collect()
 }
 
-/// Render a command result and return the exit code.
 pub fn emit(ctx: &Ctx, result: Result<Outcome, TarnError>) -> Exit {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -228,7 +198,6 @@ fn render_outcome_json(ctx: &Ctx, outcome: &Outcome) -> String {
     format!("{}\n", Value::Object(map))
 }
 
-/// JSON for a failure, including a usage error caught before dispatch.
 pub fn render_error_json(command: &str, err: &TarnError) -> String {
     let mut map = envelope(command, false);
     for (k, v) in &err.data {

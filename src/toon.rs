@@ -1,9 +1,3 @@
-//! Minimal TOON encoder for tabular arrays of uniform records.
-//!
-//! Format (TOON spec, tabular arrays): a header `name[N]{f1,f2}:` followed by
-//! one line per record, indented by two spaces, values joined by commas.
-//! A value is quoted when a reader could misparse it bare.
-
 pub fn table(name: &str, fields: &[String], rows: &[Vec<String>]) -> String {
     let mut out = format!("{}[{}]{{{}}}:", name, rows.len(), fields.join(","));
     for row in rows {
@@ -14,7 +8,6 @@ pub fn table(name: &str, fields: &[String], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Encode one string value, quoting it when required.
 pub fn value(raw: &str) -> String {
     if needs_quotes(raw) {
         let mut q = String::with_capacity(raw.len() + 2);
@@ -26,8 +19,6 @@ pub fn value(raw: &str) -> String {
                 '\n' => q.push_str("\\n"),
                 '\r' => q.push_str("\\r"),
                 '\t' => q.push_str("\\t"),
-                // TOON defines no other escape; a raw control character
-                // would reach the terminal as a command sequence.
                 c if c.is_control() => q.push(char::REPLACEMENT_CHARACTER),
                 c => q.push(c),
             }

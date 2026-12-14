@@ -1,13 +1,3 @@
-//! US-004: wrapper overhead. In its own test binary so that no other test
-//! competes for the CPU while it measures.
-//!
-//! The PRD's absolute 5 ms target sits below the cost of starting any extra
-//! process on Windows (a five-line passthrough wrapper measured 5.7-5.8 ms on
-//! the primary machine, 2026-12-14). As decided on 2026-12-14, the criterion
-//! is relative: tarn's p50 overhead is at most 1 ms above that of a minimal
-//! passthrough wrapper built with the same flags and measured in the same run.
-//! The absolute figures are printed for the record.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -58,7 +48,6 @@ fn p50_overhead_of_rustc_vv_stays_at_the_process_floor() {
         time(&minimal, &[&rustc]);
     }
     let (mut direct, mut wrapped, mut floor) = (Vec::new(), Vec::new(), Vec::new());
-    // Interleave so that background noise hits every series alike.
     for _ in 0..RUNS {
         direct.push(time(&rustc, &[]));
         wrapped.push(time(&tarn, &[&rustc]));

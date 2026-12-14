@@ -1,5 +1,3 @@
-//! `tarn doctor`: every configuration problem, with a severity (US-005).
-
 use std::path::Path;
 
 use serde::Serialize;
@@ -41,14 +39,10 @@ fn warning(code: &'static str, message: String) -> Finding {
     }
 }
 
-/// Build-dir templates that resolve to one directory per workspace.
-/// `{workspace-root}` places the build-dir inside the worktree itself, which is
-/// isolated too, although not managed by tarn.
 pub fn is_per_workspace(template: &str) -> bool {
     template.contains("{workspace-path-hash}") || template.contains("{workspace-root}")
 }
 
-/// Compare paths textually, ignoring separator style and, on Windows, case.
 pub fn path_starts_with(path: &str, prefix: &Path) -> bool {
     let norm = |s: &str| {
         let s = s.replace('\\', "/");
@@ -60,7 +54,6 @@ pub fn path_starts_with(path: &str, prefix: &Path) -> bool {
     p == pre || p.starts_with(&format!("{pre}/"))
 }
 
-/// Configuration findings, independent of the toolchain and volume.
 pub fn config_findings(eff: &Effective, root: &Path) -> Vec<Finding> {
     let mut out = Vec::new();
     for (file, err) in &eff.invalid {
@@ -110,8 +103,6 @@ pub fn config_findings(eff: &Effective, root: &Path) -> Vec<Finding> {
     out
 }
 
-/// A configured wrapper that Cargo cannot start makes every build fail, for
-/// example after the tarn binary it names was deleted by `cargo clean`.
 fn wrapper_program_findings(eff: &Effective, cwd: &Path) -> Vec<Finding> {
     match &eff.rustc_wrapper {
         Some(w) if cargo_config::locate_program(w, cwd).is_none() => vec![error(
@@ -165,7 +156,6 @@ fn volume_findings(root: &Path) -> Vec<Finding> {
     }
 }
 
-/// `tarn doctor`.
 pub fn run() -> Result<Outcome, TarnError> {
     let cwd = std::env::current_dir()?;
     let root = config::root()?;

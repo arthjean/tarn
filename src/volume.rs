@@ -1,21 +1,14 @@
-//! Volume facts: free space and whether the filesystem clones blocks.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The nearest existing ancestor of `path` (the path itself included).
 pub fn existing_ancestor(path: &Path) -> Option<PathBuf> {
     path.ancestors().find(|p| p.exists()).map(Path::to_path_buf)
 }
 
-/// Facts about the volume holding a path.
 #[derive(Debug, Clone)]
 pub struct VolumeInfo {
-    /// Mount point or volume root, such as `C:\`.
     pub mount: String,
-    /// Filesystem name, such as `NTFS`, `ReFS`, `btrfs`.
     pub fs: String,
-    /// True when the filesystem can share blocks between files.
     pub clones: bool,
 }
 
@@ -30,7 +23,6 @@ mod imp {
         GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW,
     };
 
-    /// `FILE_SUPPORTS_BLOCK_REFCOUNTING`: ReFS block cloning.
     const FILE_SUPPORTS_BLOCK_REFCOUNTING: u32 = 0x0800_0000;
 
     fn wide(path: &Path) -> Vec<u16> {
@@ -47,7 +39,6 @@ mod imp {
     pub fn free_space(path: &Path) -> io::Result<u64> {
         let w = wide(path);
         let mut free = 0u64;
-        // SAFETY: `w` is NUL-terminated; out pointers are valid or null.
         let ok = unsafe {
             GetDiskFreeSpaceExW(
                 w.as_ptr(),
@@ -65,14 +56,12 @@ mod imp {
     pub fn info(path: &Path) -> io::Result<VolumeInfo> {
         let w = wide(path);
         let mut root = [0u16; 1024];
-        // SAFETY: buffer length matches the buffer.
         let ok = unsafe { GetVolumePathNameW(w.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut flags = 0u32;
         let mut fs = [0u16; 64];
-        // SAFETY: `root` is NUL-terminated by the previous call; buffers are sized.
         let ok = unsafe {
             GetVolumeInformationW(
                 root.as_ptr(),
@@ -112,7 +101,6 @@ mod imp {
 
     pub fn free_space(path: &Path) -> io::Result<u64> {
         let c = cpath(path)?;
-        // SAFETY: zeroed statvfs is a valid out buffer; `c` is NUL-terminated.
         let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
             return Err(io::Error::last_os_error());
@@ -137,7 +125,6 @@ mod imp {
         const BTRFS: i64 = 0x9123_683E;
         const XFS: i64 = 0x5846_5342;
         let c = cpath(path)?;
-        // SAFETY: as above.
         let mut st: libc::statfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
             return Err(io::Error::last_os_error());
@@ -154,12 +141,10 @@ mod imp {
     #[cfg(target_os = "macos")]
     fn fs_kind(path: &Path) -> io::Result<(String, bool)> {
         let c = cpath(path)?;
-        // SAFETY: as above.
         let mut st: libc::statfs = unsafe { std::mem::zeroed() };
         if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: f_fstypename is NUL-terminated by the kernel.
         let name = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) }
             .to_string_lossy()
             .into_owned();
@@ -182,21 +167,18 @@ mod imp {
     }
 }
 
-/// Free bytes available to the caller on the volume holding `path`.
 pub fn free_space(path: &Path) -> io::Result<u64> {
     let existing = existing_ancestor(path)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing ancestor"))?;
     imp::free_space(&existing)
 }
 
-/// Volume facts for the volume holding `path`.
 pub fn info(path: &Path) -> io::Result<VolumeInfo> {
     let existing = existing_ancestor(path)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing ancestor"))?;
     imp::info(&existing)
 }
 
-/// Total size of the files under `dir`, never following links.
 pub fn dir_size(dir: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];

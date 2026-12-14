@@ -1,16 +1,7 @@
-//! Reading Cargo configuration the way Cargo resolves it, for the few keys
-//! tarn cares about: `build.target-dir`, `build.build-dir`,
-//! `build.rustc-wrapper`.
-//!
-//! Cargo merges `.cargo/config.toml` files from the current directory up to
-//! the filesystem root, then `$CARGO_HOME/config.toml`; deeper files win, and
-//! environment variables win over every file.
-
 use std::path::{Path, PathBuf};
 
 use toml_edit::DocumentMut;
 
-/// The user's home directory.
 pub fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
@@ -18,7 +9,6 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `$CARGO_HOME`, or `~/.cargo`.
 pub fn cargo_home() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME")
         .filter(|v| !v.is_empty())
@@ -26,8 +16,6 @@ pub fn cargo_home() -> Option<PathBuf> {
         .or_else(|| home_dir().map(|h| h.join(".cargo")))
 }
 
-/// The config file in a `.cargo`-style directory: `config.toml`, or the
-/// legacy extensionless `config` when only that one exists.
 pub fn config_file_in(dir: &Path) -> PathBuf {
     let toml = dir.join("config.toml");
     let legacy = dir.join("config");
@@ -38,12 +26,10 @@ pub fn config_file_in(dir: &Path) -> PathBuf {
     }
 }
 
-/// The global configuration file, `$CARGO_HOME/config.toml`.
 pub fn global_config_path() -> Option<PathBuf> {
     cargo_home().map(|h| config_file_in(&h))
 }
 
-/// Where a configuration value came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     Env(&'static str),
@@ -59,24 +45,20 @@ impl std::fmt::Display for Source {
     }
 }
 
-/// A resolved value and its origin.
 #[derive(Debug, Clone)]
 pub struct Value {
     pub value: String,
     pub source: Source,
 }
 
-/// The effective values of the keys tarn inspects.
 #[derive(Debug, Clone, Default)]
 pub struct Effective {
     pub target_dir: Option<Value>,
     pub build_dir: Option<Value>,
     pub rustc_wrapper: Option<Value>,
-    /// Files that could not be parsed, with the parse error.
     pub invalid: Vec<(PathBuf, String)>,
 }
 
-/// Config files in precedence order, highest first.
 pub fn discover(cwd: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for dir in cwd.ancestors() {
@@ -101,13 +83,10 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Read a `build.<key>` string from a parsed document.
 pub fn build_key(doc: &DocumentMut, key: &str) -> Option<String> {
     doc.get("build")?.get(key)?.as_str().map(str::to_owned)
 }
 
-/// Resolve a path value the way Cargo does: relative paths in a config file
-/// are relative to the parent of the `.cargo` directory holding the file.
 pub fn resolve_path(value: &Value, cwd: &Path) -> PathBuf {
     let p = PathBuf::from(&value.value);
     if p.is_absolute() {
@@ -132,7 +111,6 @@ fn env_value(names: &[&'static str]) -> Option<Value> {
     })
 }
 
-/// Resolve the effective configuration seen by a `cargo` run in `cwd`.
 pub fn effective(cwd: &Path) -> Effective {
     let mut eff = Effective {
         target_dir: env_value(&["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"]),
@@ -170,7 +148,6 @@ pub fn effective(cwd: &Path) -> Effective {
             }
         }
     }
-    // An empty wrapper value disables the wrapper, as in Cargo.
     if eff
         .rustc_wrapper
         .as_ref()
@@ -181,11 +158,6 @@ pub fn effective(cwd: &Path) -> Effective {
     eff
 }
 
-/// The file Cargo would start for a program value such as
-/// `build.rustc-wrapper`, or `None` when it would find nothing. A value with
-/// a path separator is a path (relative ones resolved as in
-/// [`resolve_path`]); a bare name is searched on `PATH`. On Windows, a name
-/// without extension also matches with `.exe`, as `std::process::Command` does.
 pub fn locate_program(value: &Value, cwd: &Path) -> Option<PathBuf> {
     let is_path = value.value.contains(['/', '\\']) || Path::new(&value.value).is_absolute();
     let candidates: Vec<PathBuf> = if is_path {
@@ -214,7 +186,6 @@ pub fn locate_program(value: &Value, cwd: &Path) -> Option<PathBuf> {
     })
 }
 
-/// True when a wrapper path names a tarn binary.
 pub fn is_tarn(wrapper: &str) -> bool {
     Path::new(wrapper)
         .file_stem()

@@ -1,8 +1,5 @@
-//! The installed cargo, as found on PATH.
-
 use std::process::Command;
 
-/// A `major.minor.patch` version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
 
@@ -12,22 +9,16 @@ impl std::fmt::Display for Version {
     }
 }
 
-/// The first cargo with the per-unit build-dir layout tarn parses.
 pub const MIN_CARGO: Version = Version(1, 100, 0);
-/// The first stable cargo with `trim-paths` (A4).
 pub const TRIM_PATHS_CARGO: Version = Version(1, 101, 0);
 
 #[derive(Debug, Clone)]
 pub enum Cargo {
-    /// `cargo` could not be started.
     Missing(String),
-    /// `cargo -V` ran but its output was not understood.
     Unknown(String),
     Found(Version),
 }
 
-/// Parse `cargo 1.100.1 (3acc79c0c 2026-11-05)` and pre-release variants
-/// such as `cargo 1.101.0-beta.3 (...)`.
 pub fn parse_version(output: &str) -> Option<Version> {
     let word = output.split_whitespace().nth(1)?;
     let core = word.split(['-', '+']).next()?;
@@ -35,7 +26,6 @@ pub fn parse_version(output: &str) -> Option<Version> {
     Some(Version(parts.next()??, parts.next()??, parts.next()??))
 }
 
-/// Run `cargo -V`.
 pub fn cargo() -> Cargo {
     match Command::new("cargo").arg("-V").output() {
         Err(e) => Cargo::Missing(e.to_string()),

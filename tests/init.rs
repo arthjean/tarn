@@ -1,5 +1,3 @@
-//! US-006 (`tarn init`) and US-007 (size-reduction profile).
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -107,7 +105,6 @@ fn yes_sets_wrapper_and_build_dir_and_removes_target_dir_with_a_backup() {
 fn without_terminal_or_yes_nothing_changes_and_exit_1() {
     let sb = Sandbox::new("in-noterm");
     sb.write_cargo_config(ORIGINAL);
-    // Test processes run with a null stdin: no terminal.
     let r = Run::from(
         sb.tarn(&["init"])
             .stdin(std::process::Stdio::null())
@@ -163,8 +160,6 @@ fn doctor_exits_0_after_init() {
     assert_eq!(r.json()["errors"], 0);
 }
 
-// ---------- two-worktree reproduction (Problem Statement, US-006, EP-001 DoD) ----------
-
 fn make_worktree(dir: &Path, message: &str) {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(
@@ -180,8 +175,6 @@ fn make_worktree(dir: &Path, message: &str) {
     std::fs::create_dir_all(dir.join(".git")).unwrap();
 }
 
-/// Give every file of a worktree an mtime in the past, as a checkout of an
-/// older commit would.
 fn age(dir: &Path) {
     let past = SystemTime::now() - Duration::from_secs(3600);
     for f in ["Cargo.toml", "src/main.rs"] {
@@ -224,7 +217,6 @@ fn two_worktrees_each_run_their_own_code_after_init() {
     make_worktree(&b, "from B");
     age(&b);
 
-    // Control: a shared target-dir reproduces the stale-artifact bug.
     let shared = sb.dir.join("shared-target");
     sb.write_cargo_config(&format!(
         "[build]\ntarget-dir = {:?}\n",
@@ -239,7 +231,6 @@ fn two_worktrees_each_run_their_own_code_after_init() {
         "control: the shared target-dir should serve A's binary to B"
     );
 
-    // With tarn: each worktree gets its own build-dir, through the wrapper.
     let init = sb.run(&["init", "--yes"]);
     assert_eq!(init.code, 0, "{}", init.stderr);
     let out_a = cargo(&sb, &a, &["build", "-v"]);
@@ -247,13 +238,11 @@ fn two_worktrees_each_run_their_own_code_after_init() {
     assert_eq!(run_app(&sb, &a, &a.join("target")), "from A");
     assert_eq!(run_app(&sb, &b, &b.join("target")), "from B");
 
-    // Proof that compilations went through tarn into managed build-dirs.
     let verbose = String::from_utf8_lossy(&out_a.stderr);
     assert!(
         verbose.contains("tarn"),
         "rustc ran through the wrapper:\n{verbose}"
     );
-    // {workspace-path-hash} expands to two levels: build/<2 hex>/<14 hex>.
     let build_dirs: Vec<PathBuf> = std::fs::read_dir(sb.root().join("build"))
         .unwrap()
         .flatten()
@@ -269,10 +258,6 @@ fn two_worktrees_each_run_their_own_code_after_init() {
     assert_eq!(sb.run(&["doctor"]).code, 0);
 }
 
-// ---------- US-007 ----------
-
-/// US-008 marked A5 true: the preview offers both debuginfo settings, on any
-/// cargo the tool supports (they do not depend on trim-paths).
 #[test]
 fn a5_true_preview_includes_debug_settings() {
     let sb = Sandbox::new("in-a5");
@@ -290,7 +275,6 @@ fn a5_true_preview_includes_debug_settings() {
         "{}",
         r.stdout
     );
-    // Applied, Cargo accepts the result: a real build succeeds through it.
     let applied = sb.run(&["init", "--yes"]);
     assert_eq!(applied.code, 0, "{}", applied.stderr);
     let wt = sb.work().join("wt");
@@ -406,8 +390,6 @@ fn wrapper_from_the_environment_is_refused() {
     }
 }
 
-/// Dotfile managers link `~/.cargo/config.toml` to a file they track: init
-/// edits that file and keeps the link.
 #[test]
 fn symlinked_config_is_edited_through_the_link() {
     let sb = Sandbox::new("in-symlink");
@@ -431,8 +413,6 @@ fn symlinked_config_is_edited_through_the_link() {
     assert_eq!(std::fs::read_to_string(&b[0]).unwrap(), ORIGINAL);
 }
 
-/// A binary inside Cargo build output disappears with `cargo clean`, after
-/// which every build fails to start the wrapper.
 #[test]
 fn binary_in_cargo_build_output_is_flagged() {
     let sb = Sandbox::new("in-buildout");

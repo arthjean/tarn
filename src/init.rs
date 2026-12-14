@@ -1,11 +1,3 @@
-//! `tarn init`: configure Cargo for per-worktree builds through tarn
-//! (US-006), and offer the profile settings that shrink build output (US-007).
-//!
-//! Only the global `$CARGO_HOME/config.toml` is edited, always after a backup,
-//! and only these keys: `build.rustc-wrapper`, `build.build-dir`,
-//! `build.target-dir` (removed), `[profile.dev] trim-paths`,
-//! `[profile.dev] debug`, `[profile.dev.package."*"] debug`.
-
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -19,15 +11,8 @@ use crate::size;
 use crate::toolchain::{self, Cargo, TRIM_PATHS_CARGO};
 use crate::volume;
 
-/// Verdict of assumption A5 (debuginfo reduction shrinks a debug build-dir by
-/// at least 20%), measured by US-008: true. On Paneflow at f5c81cb with cargo
-/// 1.100.0 the build-dir shrank from 7.68 GB to 4.12 GB (-46%); see
-/// docs/spikes/us-008-a5.md. `None` (no verdict) and `Some(false)` write no
-/// `debug` key.
 pub const A5_DEBUGINFO_VERDICT: Option<bool> = Some(true);
 
-/// Lock files Cargo keeps in a profile output directory such as
-/// `target/debug`: a binary next to one is build output.
 const CARGO_OUTPUT_LOCKS: &[&str] = &[".cargo-lock", ".cargo-artifact-lock"];
 
 #[derive(Debug, Clone, Default)]
@@ -39,7 +24,6 @@ pub struct InitArgs {
     pub keep_debuginfo: bool,
 }
 
-/// The planned edit of the global Cargo config.
 struct Plan {
     path: PathBuf,
     old: Option<String>,
@@ -67,7 +51,6 @@ fn table_mut<'a>(parent: &'a mut Table, key: &str) -> Result<&'a mut Table, Tarn
         })
 }
 
-/// Set `key` in `table` unless the user already set it; record the outcome.
 fn set_profile_key(table: &mut Table, header: &str, key: &str, val: Item, notes: &mut Vec<String>) {
     match table.get(key) {
         Some(existing) => notes.push(format!(
@@ -195,7 +178,6 @@ fn plan(args: &InitArgs) -> Result<Plan, TarnError> {
         .data("wrapper", json!(existing)));
     }
 
-    // An environment wrapper overrides the config file, so tarn would never run.
     for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
         if let Ok(existing) = std::env::var(name)
             && !existing.is_empty()
@@ -291,8 +273,6 @@ fn deletion_command(dir: &Path) -> String {
     }
 }
 
-/// Replace a file's contents atomically. A symlinked config (kept by a
-/// dotfile manager) is written through to its target so the link survives.
 fn write_atomic(path: &Path, text: &str) -> Result<(), TarnError> {
     let resolved;
     let path = match std::fs::symlink_metadata(path) {
@@ -353,7 +333,6 @@ fn confirm(plan: &Plan) -> bool {
     matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
 }
 
-/// `tarn init`.
 pub fn run(args: &InitArgs) -> Result<Outcome, TarnError> {
     let plan = plan(args)?;
     let changed = plan.old.as_deref() != Some(plan.new.as_str());

@@ -1,11 +1,3 @@
-//! The tarn root and tarn's own configuration file (US-003).
-//!
-//! Root precedence: `TARN_ROOT`, then the root `tarn init` wrote into the
-//! global Cargo config (`build.build-dir = "<root>/build/{workspace-path-hash}"`
-//! next to a tarn `build.rustc-wrapper`), then the platform default. Reading
-//! the root back from Cargo's config keeps one source of truth for
-//! `tarn init --root`.
-
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -16,13 +8,10 @@ use crate::output::{Outcome, TarnError};
 use crate::size;
 use crate::volume;
 
-/// Suffix of the build-dir template `tarn init` writes under the root.
 pub const BUILD_DIR_SUFFIX: &str = "/build/{workspace-path-hash}";
 
-/// Default ceiling on accounted bytes (A7).
 pub const BUDGET_CAP: u64 = 100 << 30;
 
-/// The platform default root.
 pub fn default_root() -> Result<PathBuf, TarnError> {
     let missing = || TarnError::new("no_home", "cannot locate the user data directory");
     let env = |name: &str| {
@@ -46,7 +35,6 @@ pub fn default_root() -> Result<PathBuf, TarnError> {
     }
 }
 
-/// The root recorded by `tarn init` in the global Cargo config, if any.
 pub fn root_from_cargo_config() -> Option<PathBuf> {
     let path = cargo_config::global_config_path()?;
     let doc = std::fs::read_to_string(path)
@@ -64,7 +52,6 @@ pub fn root_from_cargo_config() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Resolve the tarn root.
 pub fn root() -> Result<PathBuf, TarnError> {
     if let Some(r) = std::env::var_os("TARN_ROOT").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(r));
@@ -92,8 +79,6 @@ fn read_doc(root: &Path) -> Result<DocumentMut, TarnError> {
     }
 }
 
-/// The A7 default budget: 100 GiB, or 25% of the volume's free space,
-/// whichever is smaller, rounded down to a whole GiB (or MiB when small).
 pub fn default_budget(root: &Path) -> Result<u64, TarnError> {
     let free = volume::free_space(root)?;
     let quarter = free / 4;
@@ -105,7 +90,6 @@ pub fn default_budget(root: &Path) -> Result<u64, TarnError> {
     })
 }
 
-/// The configured budget in bytes, or the default when unset.
 pub fn budget(root: &Path) -> Result<u64, TarnError> {
     let doc = read_doc(root)?;
     match doc.get("budget").and_then(|v| v.as_str()) {
@@ -115,7 +99,6 @@ pub fn budget(root: &Path) -> Result<u64, TarnError> {
     }
 }
 
-/// Persist the default budget if none is set. Used by `tarn init`.
 pub fn ensure_budget(root: &Path) -> Result<Option<u64>, TarnError> {
     let doc = read_doc(root)?;
     if doc.get("budget").is_some() {
@@ -146,7 +129,6 @@ fn unknown_key(key: &str) -> TarnError {
     )
 }
 
-/// `tarn config get KEY`.
 pub fn get(key: &str) -> Result<Outcome, TarnError> {
     let root = root()?;
     let mut out = Outcome::new("").data("key", json!(key));
@@ -169,7 +151,6 @@ pub fn get(key: &str) -> Result<Outcome, TarnError> {
     Ok(out.data("value", json!(shown)))
 }
 
-/// `tarn config set KEY VALUE`.
 pub fn set(key: &str, raw: &str) -> Result<Outcome, TarnError> {
     let root = root()?;
     match key {

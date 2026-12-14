@@ -1,5 +1,3 @@
-//! The command frame: argument parsing, dispatch and exit codes (US-001).
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,12 +18,18 @@ use crate::{config, doctor, init};
     after_help = "Start with `tarn doctor`, then `tarn init --check`."
 )]
 struct Cli {
-    /// Print one JSON object on stdout, for programs
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "Print one JSON object on stdout, for programs"
+    )]
     json: bool,
 
-    /// Print every line of text output (default cap: 200 lines)
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "Print every line of text output (default cap: 200 lines)"
+    )]
     all: bool,
 
     #[command(subcommand)]
@@ -34,51 +38,55 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Configure Cargo to build each worktree in its own build-dir through tarn
+    #[command(about = "Configure Cargo to build each worktree in its own build-dir through tarn")]
     Init(InitCmd),
-    /// Report every configuration problem with a severity
+    #[command(about = "Report every configuration problem with a severity")]
     Doctor,
-    /// Read or change tarn settings (keys: root, budget)
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Read or change tarn settings (keys: root, budget)"
+    )]
     Config(ConfigCmd),
 }
 
 #[derive(Debug, Args)]
 struct InitCmd {
-    /// Print the Cargo config that would be written, and change nothing
-    #[arg(long, conflicts_with = "yes")]
+    #[arg(
+        long,
+        conflicts_with = "yes",
+        help = "Print the Cargo config that would be written, and change nothing"
+    )]
     check: bool,
-    /// Apply without asking (required without a terminal)
-    #[arg(long)]
+    #[arg(long, help = "Apply without asking (required without a terminal)")]
     yes: bool,
-    /// Use PATH as the tarn root instead of the platform default
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Use PATH as the tarn root instead of the platform default"
+    )]
     root: Option<PathBuf>,
-    /// Do not write `trim-paths` into [profile.dev]
-    #[arg(long)]
+    #[arg(long, help = "Do not write `trim-paths` into [profile.dev]")]
     no_trim_paths: bool,
-    /// Do not write the debuginfo reduction settings
-    #[arg(long)]
+    #[arg(long, help = "Do not write the debuginfo reduction settings")]
     keep_debuginfo: bool,
 }
 
 #[derive(Debug, Subcommand)]
 enum ConfigCmd {
-    /// Print a setting's value
+    #[command(about = "Print a setting's value")]
     Get {
-        /// Setting name: root or budget
+        #[arg(help = "Setting name: root or budget")]
         key: String,
     },
-    /// Change a setting
+    #[command(about = "Change a setting")]
     Set {
-        /// Setting name: budget
+        #[arg(help = "Setting name: budget")]
         key: String,
-        /// New value, such as 80GiB
+        #[arg(help = "New value, such as 80GiB")]
         value: String,
     },
 }
 
-/// Parse arguments and run a command.
 pub fn main(args: Vec<std::ffi::OsString>) -> ExitCode {
     let invocation: Vec<String> = args
         .iter()
@@ -101,7 +109,6 @@ pub fn main(args: Vec<std::ffi::OsString>) -> ExitCode {
                 ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
             ) && invocation.is_empty()
             {
-                // `tarn` alone prints help, like `tarn --help`, but is a usage error.
                 let _ = err.print();
                 return ExitCode::from(Exit::Usage as u8);
             }

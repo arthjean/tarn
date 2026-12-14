@@ -1,5 +1,3 @@
-//! US-004: the wrapper runs rustc exactly as Cargo asked.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -9,7 +7,6 @@ use std::process::Command;
 
 use common::{Sandbox, fake_tool, tarn_exe};
 
-/// A copy of the fake tool named `rustc`, as Cargo would pass it.
 fn fake_rustc(sb: &Sandbox) -> PathBuf {
     let dir = sb.dir.join("fake-rustc");
     std::fs::create_dir_all(&dir).unwrap();
@@ -18,7 +15,6 @@ fn fake_rustc(sb: &Sandbox) -> PathBuf {
     path
 }
 
-/// The real rustc of the active toolchain, bypassing the rustup proxy.
 pub fn real_rustc() -> PathBuf {
     let out = Command::new("rustc")
         .args(["--print", "sysroot"])
@@ -118,7 +114,6 @@ fn json_diagnostics_pass_through_byte_for_byte() {
 #[test]
 fn unwritable_tarn_root_leaves_the_exit_code_unchanged() {
     let sb = Sandbox::new("unwritable");
-    // A regular file as the root: nothing can be created under it.
     let root = sb.dir.join("root-is-a-file");
     std::fs::write(&root, "x").unwrap();
     let rustc = fake_rustc(&sb);

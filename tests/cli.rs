@@ -1,13 +1,8 @@
-//! US-001 (skeleton and exit codes), US-002 (output contract),
-//! US-003 (tarn root and configuration).
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
 use common::{Sandbox, split_command};
-
-// ---------- US-001 ----------
 
 #[test]
 fn manifest_sets_the_lint_policy() {
@@ -72,12 +67,9 @@ fn failing_command_exits_1() {
     assert!(r.stderr.contains("unknown_key"), "{}", r.stderr);
 }
 
-// ---------- US-002 ----------
-
 #[test]
 fn text_output_starts_with_a_verdict_lists_in_toon_and_ends_with_next() {
     let sb = Sandbox::new("contract");
-    // A shared target-dir: doctor reports findings and suggests a follow-up.
     sb.write_cargo_config("[build]\ntarget-dir = \"C:/shared-target\"\n");
     let r = sb.run(&["doctor"]);
     let lines = r.lines();
@@ -97,7 +89,6 @@ fn text_output_starts_with_a_verdict_lists_in_toon_and_ends_with_next() {
         lines[2]
     );
     let next = r.next().expect("a next: line");
-    // The suggested command is accepted by tarn as printed.
     let argv = split_command(&next);
     assert_eq!(argv[0], "tarn");
     let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
@@ -145,8 +136,6 @@ fn long_text_is_capped_at_200_lines_with_an_all_hint() {
     assert!(full.lines().len() > 300);
     assert_eq!(full.next().unwrap(), "tarn init --yes");
 }
-
-// ---------- US-003 ----------
 
 #[cfg(windows)]
 #[test]

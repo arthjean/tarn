@@ -1,5 +1,3 @@
-//! Byte sizes as written by people: `80GiB`, `1.5 TB`, `1048576`.
-
 const UNITS: &[(&str, u64)] = &[
     ("tib", 1 << 40),
     ("gib", 1 << 30),
@@ -12,7 +10,6 @@ const UNITS: &[(&str, u64)] = &[
     ("b", 1),
 ];
 
-/// Parse a size. Units are case-insensitive; a bare number is bytes.
 pub fn parse(input: &str) -> Option<u64> {
     let s = input.trim().to_ascii_lowercase();
     let split = s
@@ -39,7 +36,6 @@ pub fn parse(input: &str) -> Option<u64> {
     Some(bytes.floor() as u64)
 }
 
-/// Format exactly, in the largest binary unit that divides the value.
 pub fn format_exact(bytes: u64) -> String {
     for (name, factor) in [
         ("TiB", 1u64 << 40),
@@ -54,7 +50,6 @@ pub fn format_exact(bytes: u64) -> String {
     format!("{bytes}B")
 }
 
-/// Format for reading, rounded to one decimal.
 pub fn format_human(bytes: u64) -> String {
     for (name, factor) in [
         ("TiB", 1u64 << 40),

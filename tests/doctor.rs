@@ -1,5 +1,3 @@
-//! US-005: `tarn doctor`.
-
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -97,8 +95,6 @@ fn missing_cargo_is_reported() {
     assert_eq!(r.code, 1);
 }
 
-/// The sandbox lives on the repository's volume; on the primary machine that
-/// is NTFS `C:`, which has no block cloning.
 #[test]
 fn volume_without_cloning_warns_dedup_off() {
     let sb = Sandbox::new("dr-dedup");
@@ -139,8 +135,6 @@ fn errors_exit_1_and_warnings_only_exit_0() {
     assert_eq!(r.code, 0);
 }
 
-/// A wrapper that Cargo cannot start breaks every build on the machine, so
-/// doctor must not report the configuration as healthy.
 #[test]
 fn wrapper_that_cannot_be_found_is_an_error() {
     let sb = Sandbox::new("dr-nowrapper");
@@ -160,7 +154,6 @@ fn wrapper_that_cannot_be_found_is_an_error() {
     assert!(f["message"].as_str().unwrap().contains("moved"), "{f}");
     assert_eq!(r.code, 1);
 
-    // A bare name is looked up on PATH, as Cargo does.
     sb.write_cargo_config("[build]\nrustc-wrapper = \"no-such-wrapper-tool\"\n");
     let r = sb.run(&["doctor", "--json"]);
     assert_eq!(
@@ -168,7 +161,6 @@ fn wrapper_that_cannot_be_found_is_an_error() {
         "error"
     );
 
-    // The installed wrapper is found: no finding.
     sb.write_cargo_config(&managed_config(&sb));
     let r = sb.run(&["doctor", "--json"]);
     assert!(
@@ -178,8 +170,6 @@ fn wrapper_that_cannot_be_found_is_an_error() {
     );
 }
 
-/// A repository's `.cargo/config.toml` is untrusted: its values must not
-/// reach the terminal as control sequences.
 #[test]
 fn control_characters_in_config_values_never_reach_the_terminal() {
     let sb = Sandbox::new("dr-escape");
@@ -191,7 +181,6 @@ fn control_characters_in_config_values_never_reach_the_terminal() {
         "raw control characters on stdout: {:?}",
         r.stdout
     );
-    // JSON keeps the exact value, escaped by the JSON encoder.
     let j = sb.run(&["doctor", "--json"]);
     assert!(j.stdout.contains("\\u001b"), "{}", j.stdout);
 }
