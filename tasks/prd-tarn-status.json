@@ -21,7 +21,7 @@
       "title": "Validation spikes",
       "status": "IN_PROGRESS",
       "priority": "P0",
-      "stories_total": 5,
+      "stories_total": 4,
       "stories_done": 0
     },
     {
@@ -45,7 +45,7 @@
       "title": "Content-addressed deduplication",
       "status": "TODO",
       "priority": "P0",
-      "stories_total": 7,
+      "stories_total": 6,
       "stories_done": 0
     },
     {
@@ -54,6 +54,14 @@
       "status": "TODO",
       "priority": "P1",
       "stories_total": 3,
+      "stories_done": 0
+    },
+    {
+      "id": "EP-007",
+      "title": "macOS support",
+      "status": "TODO",
+      "priority": "P1",
+      "stories_total": 2,
       "stories_done": 0
     }
   ],
@@ -205,7 +213,7 @@
     {
       "id": "US-012",
       "title": "Prove clone replacement on macOS",
-      "epic": "EP-002",
+      "epic": "EP-007",
       "status": "TODO",
       "priority": "P1",
       "blocked_by": [
@@ -338,7 +346,7 @@
     {
       "id": "US-022",
       "title": "Clone primitive on macOS",
-      "epic": "EP-005",
+      "epic": "EP-007",
       "status": "TODO",
       "priority": "P1",
       "blocked_by": [

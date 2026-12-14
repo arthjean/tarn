@@ -329,10 +329,10 @@ After this epic, every worktree builds in its own build directory through the ta
 
 This epic tests the high-risk assumptions before any code depends on them. Each story ends in a report: an entry in this PRD's Changelog that holds the setup, the raw numbers, the exact toolchain version and a verdict. No report lives in a separate file (RULES.md R6.3). The fixture is the Paneflow workspace (`C:\dev\paneflow`, 30+ crates), so the numbers come from a real agent workload.
 
-**Definition of Done:** the Changelog holds five reports, and each states a true or false verdict:
+**Definition of Done:** the Changelog holds four reports, and each states a true or false verdict (the macOS report moved to EP-007 on 2026-12-14):
 - A1 and A5 (US-008);
 - A2 (US-009);
-- A3 on Windows (US-010), Linux (US-011) and macOS (US-012).
+- A3 on Windows (US-010) and Linux (US-011).
 
 #### US-008: Measure identical bytes and debuginfo savings
 **Description:** As the tarn author, I want to measure how many build-dir bytes are identical across two worktrees so that dedup is built only if it pays.
@@ -388,16 +388,6 @@ This epic tests the high-risk assumptions before any code depends on them. Each 
 - [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
 - [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for Linux
 
-#### US-012: Prove clone replacement on macOS
-**Description:** As the tarn author, I want the same proof on APFS so that dedup behaves the same on macOS.
-
-**Priority:** P1
-**Dependencies:** Blocked by US-010
-
-**Acceptance Criteria:**
-- [ ] Given the US-010 replacement procedure on APFS, when `cargo build -v` runs again, then every unit prints `Fresh`
-- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
-- [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for macOS
 
 ---
 
@@ -522,7 +512,7 @@ After this epic, identical output bytes across worktrees occupy disk once on cop
 **Definition of Done:**
 - On a Dev Drive, after two Paneflow worktrees at one commit are built, accounted bytes in `tarn status --json` match the volume's free-space drop within 5 percentage points.
 - In the same setup, the saving (sum of both build-dirs' logical sizes minus accounted bytes) equals, within 5%, the bytes of eligible files with identical BLAKE3 across the two build-dirs, counted with the US-008 method on the same pair. "Eligible" covers registry and git dependencies, plus workspace members when A1 is true.
-- Every criterion of US-021 passes on Linux, and every criterion of US-022 passes on macOS.
+- Every criterion of US-021 passes on Linux (US-022, for macOS, moved to EP-007 on 2026-12-14).
 
 #### US-020: Clone primitive on Windows
 **Description:** As the tarn author, I want a Windows clone function behind `tarn __internal clone` so that the rest of tarn never handles block-clone details.
@@ -548,16 +538,6 @@ After this epic, identical output bytes across worktrees occupy disk once on cop
 - [ ] Given a 1 GiB file on btrfs or XFS, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
 - [ ] Given an ext4 volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
 - [ ] Given an ext4 volume, when `tarn __internal clone` runs, then the source's hardlink count is still 1
-
-#### US-022: Clone primitive on macOS
-**Description:** As the tarn author, I want the clone function on APFS so that dedup works on macOS.
-
-**Priority:** P1
-**Dependencies:** Blocked by US-012, US-020
-
-**Acceptance Criteria:**
-- [ ] Given a 1 GiB file on APFS, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
-- [ ] Given an HFS+ volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
 
 #### US-023: Store
 **Description:** As the tarn author, I want a content-addressed store so that each unique output is kept once.
@@ -662,6 +642,37 @@ After this epic, an agent can script any read-only question in one call, and age
 - [ ] Given a `tarn` skill that tarn did not install, when `tarn skill setup --yes` runs, then the output reports it as a conflict
 - [ ] Given `tarn skill remove --yes`, when run, then only files tarn installed are removed
 
+---
+
+### EP-007: macOS support
+
+Every macOS-specific story, gathered at the end of the plan on 2026-12-14 at the owner's request: no Mac is available to the primary workflow, so macOS waits until Windows and Linux are done.
+
+**Definition of Done:**
+- The Changelog holds the A3 report for macOS (US-012), with a true or false verdict.
+- Every criterion of US-022 passes on macOS.
+
+#### US-012: Prove clone replacement on macOS
+**Description:** As the tarn author, I want the same proof on APFS so that dedup behaves the same on macOS.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-010
+
+**Acceptance Criteria:**
+- [ ] Given the US-010 replacement procedure on APFS, when `cargo build -v` runs again, then every unit prints `Fresh`
+- [ ] Given a 1 GiB file cloned 10 times, when free space is read before and after, then the report gives the drop
+- [ ] Given a unit that rebuilds, when the verdict is written, then A3 is marked false for macOS
+
+#### US-022: Clone primitive on macOS
+**Description:** As the tarn author, I want the clone function on APFS so that dedup works on macOS.
+
+**Priority:** P1
+**Dependencies:** Blocked by US-012, US-020
+
+**Acceptance Criteria:**
+- [ ] Given a 1 GiB file on APFS, when `tarn __internal clone` copies it 10 times, then free space drops by less than 1% of 10 GiB
+- [ ] Given an HFS+ volume, when `tarn __internal clone` runs, then it exits 1 with `error.code = "unsupported"`
+
 ## Files NOT to Modify
 
 - `~/.cargo/config.toml`, except through `tarn init --yes`: it is the user's configuration. The only edits allowed are the keys in US-006 and US-007, always preceded by a backup file written next to it.
@@ -731,3 +742,4 @@ After this epic, an agent can script any read-only question in one call, and age
 - 2026-12-14: RULES.md R6.3 allows no documentation file besides this PRD and its tracker:
   - EP-002 reports are now Changelog entries instead of files under `docs/spikes/`; the Definition of Done and US-008's A5 criterion are reworded accordingly.
   - The A5 report (`docs/spikes/us-008-a5.md`) and its measurement script were folded into the A5 entry above, then deleted.
+- 2026-12-14: EP-002 restructured at the owner's request: every macOS story (US-012, US-022) moved to a new final epic, EP-007. The EP-002 and EP-005 Definitions of Done no longer name macOS.
