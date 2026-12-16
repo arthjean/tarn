@@ -272,6 +272,11 @@ fn is_allowed_document(relative: &str) -> bool {
         || relative
             .strip_prefix("tasks/prd-")
             .is_some_and(|rest| rest.ends_with(".md") && !rest.contains('/'))
+        || relative.strip_prefix("tasks/").is_some_and(|rest| {
+            rest.split_once('/').is_some_and(|(feature, file)| {
+                !feature.is_empty() && matches!(file, "brief.md" | "tasks.md")
+            })
+        })
 }
 
 #[test]
@@ -292,7 +297,7 @@ fn no_first_party_source_carries_a_comment() {
 }
 
 #[test]
-fn the_repository_holds_no_document_besides_the_rules_agent_guidance_and_prd() {
+fn the_repository_holds_no_document_besides_the_rules_agent_guidance_and_plans() {
     let findings: Vec<String> = repository_files()
         .into_iter()
         .filter(|relative| is_document(relative) && !is_allowed_document(relative))
@@ -353,6 +358,9 @@ fn documents_are_recognized_and_allowed_files_are_spared() {
         "docs/x.sh",
         "src/notes.txt",
         "tasks/sub/prd-x.md",
+        "tasks/gc/notes.md",
+        "tasks/gc/sub/brief.md",
+        "tasks//tasks.md",
     ] {
         assert!(
             is_document(document) && !is_allowed_document(document),
@@ -364,6 +372,8 @@ fn documents_are_recognized_and_allowed_files_are_spared() {
         "AGENTS.md",
         "src/CLAUDE.md",
         "tasks/prd-tarn.md",
+        "tasks/gc/brief.md",
+        "tasks/gc/tasks.md",
     ] {
         assert!(is_allowed_document(allowed), "{allowed}");
     }
