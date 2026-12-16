@@ -16,12 +16,12 @@ cargo clippy --all-targets --no-deps -- -D warnings
 cargo test --all-targets
 ```
 
-- `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the PRD Changelog.
+- `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the task's notes or the PRD Changelog.
 - `tests/overhead.rs` times the wrapper against a minimal passthrough wrapper (R3.1), on a `rustc -vV` call, which records nothing, and on a recorded compilation whose root comes from the Cargo config, as in production. It stays in its own test binary, and a lock runs its two tests one at a time, so nothing competes for the CPU while it measures.
 
 ## Work plan
 
-Work is planned in `tasks/prd-tarn.md` (epics `EP-NNN`, stories `US-NNN`) and tracked in `tasks/prd-tarn-status.json`. When you implement a story, update both in the same pass: tick each acceptance criterion an execution proved, and record every departure in the Changelog and beside the criterion it changes. A spike's report is a Changelog entry holding its setup, raw numbers, toolchain version, and verdict.
+Work is planned as a brief and numbered tasks in `tasks/bounded-artifacts/brief.md` and `tasks/bounded-artifacts/tasks.md`. The frozen `tasks/prd-tarn.md` records EP-001 to EP-004 and holds the evidence and spike reports the brief cites. A task's measurements, proof, and departures go into its notes in `tasks.md`; a spike's report there holds its setup, raw numbers, toolchain version, and verdict.
 
 ## The wrapper path
 

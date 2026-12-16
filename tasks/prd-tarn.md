@@ -1,6 +1,8 @@
 [PRD]
 # PRD: tarn, bounded Rust build artifacts for the agent era
 
+> **Frozen on 2026-12-16.** EP-001 to EP-003 are done and recorded here; EP-004 is reviewed and waits to land as task T1. The remaining work moved to [`bounded-artifacts/brief.md`](bounded-artifacts/brief.md) and [`bounded-artifacts/tasks.md`](bounded-artifacts/tasks.md); this file stays as the reference for the evidence, the decisions and the spike reports.
+
 ## Problem Statement
 
 AI coding agents run dozens of `cargo build`, `cargo test` and `cargo check` invocations a day, most of them in short-lived git worktrees. Every worktree grows its own build output, and Cargo never garbage-collects build directories. The owner of this machine reports reclaiming close to 500 GB by hand almost every day. This affects developers who run several agents in parallel on Rust codebases, on Windows first, then Linux and macOS.
@@ -404,7 +406,7 @@ After this epic, every compilation is recorded, and an agent can see where disk 
 
 **Acceptance Criteria:**
 - [x] Given `tarn api list`, when run, then it lists `status`, `config.get`, `config.set`, `worktrees.list`, `units.list`, `explain.path`, `doctor.run`, `gc.plan` and `gc.apply`, each with a one-line description (`tests/api.rs`, `list_names_every_method_with_a_one_line_description`)
-- [x] Given a method not yet implemented by a later story, when `tarn api call` invokes it, then it exits 1 with `error.code = "not_implemented"` (`gc.plan` and `gc.apply`, until EP-004)
+- [x] Given a method not yet implemented by a later story, when `tarn api call` invokes it, then it exits 1 with `error.code = "not_implemented"` (`gc.plan` and `gc.apply`, until EP-004). Since EP-004 every method is implemented; the handler path stays for later methods, and `every_method_is_implemented_once_gc_lands` replaced the test
 - [x] Given `tarn api describe <method> --json`, when run, then the output holds `input_schema`, `output_schema`, `request_example`, `response_example` and `errors` (every method; a unit test also validates each example against its schema)
 - [x] Given `tarn api describe` for an unknown method, when run, then it exits 1 with `error.code = "not_found"`
 - [x] Given `tarn api call` with arguments that violate the input schema, when run, then it exits 1 with `error.code = "bad_request"` naming the field (in the message and in `field`)
@@ -453,13 +455,13 @@ After this epic, accounted bytes stay within the budget without manual cleanup, 
 **Dependencies:** Blocked by US-015
 
 **Acceptance Criteria:**
-- [ ] Given a recorded workspace root that no longer exists and no compilation in its build-dir for 10 minutes, when `tarn gc --yes` runs, then that build-dir no longer exists
-- [ ] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the build-dir still exists
-- [ ] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the output lists the build-dir as `grace`
-- [ ] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the build-dir still exists
-- [ ] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the output lists it as `busy`
-- [ ] Given `tarn gc` without `--yes`, when run, then it prints each planned deletion with its reclaimable bytes
-- [ ] Given `tarn gc` without `--yes`, when run, then nothing is deleted
+- [x] Given a recorded workspace root that no longer exists and no compilation in its build-dir for 10 minutes, when `tarn gc --yes` runs, then that build-dir no longer exists (`tests/gc.rs`, `an_orphaned_build_dir_past_the_grace_is_deleted`)
+- [x] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the build-dir still exists (`an_orphan_compiled_within_the_grace_is_kept_and_listed_as_grace`)
+- [x] Given a missing workspace root with a compilation in the last 10 minutes, when `tarn gc --yes` runs, then the output lists the build-dir as `grace` (text: a `kept` TOON row ending in `,grace`; JSON: `grace`)
+- [x] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the build-dir still exists (`a_build_dir_whose_lock_is_held_is_kept_and_listed_as_busy`; the lock is taken with `File::lock`, which uses the same `LockFileEx` and `flock` calls as Cargo)
+- [x] Given a build-dir whose `.cargo-build-lock` is held, when `tarn gc --yes` runs, then the output lists it as `busy`
+- [x] Given `tarn gc` without `--yes`, when run, then it prints each planned deletion with its reclaimable bytes (`gc_without_yes_previews_each_deletion_with_its_bytes_and_deletes_nothing`)
+- [x] Given `tarn gc` without `--yes`, when run, then nothing is deleted
 
 #### US-017: Collect stale units and incremental directories
 **Description:** As a developer, I want unit and incremental directories that no build references reclaimed so that live worktrees stop growing.
@@ -468,11 +470,11 @@ After this epic, accounted bytes stay within the budget without manual cleanup, 
 **Dependencies:** Blocked by US-015
 
 **Acceptance Criteria:**
-- [ ] Given a unit directory whose `last_referenced` is older than 7 days, when `tarn gc --yes` runs, then the directory no longer exists
-- [ ] Given an incremental directory whose crate unit has not been referenced for 7 days, when `tarn gc --yes` runs, then it no longer exists
-- [ ] Given `TARN_GC_PAUSE_MS=5000` makes GC pause between the rename and the delete, when a cargo build takes the lock during the pause, then the directory is back under its original name after GC ends
-- [ ] Given a symlink or junction inside a build-dir, when GC runs, then no file outside the tarn root is deleted
-- [ ] Given a deleted unit, when its worktree is built again, then the build exits 0
+- [x] Given a unit directory whose `last_referenced` is older than 7 days, when `tarn gc --yes` runs, then the directory no longer exists (`a_unit_unreferenced_for_seven_days_is_deleted_and_a_recent_one_kept`)
+- [x] Given an incremental directory whose crate unit has not been referenced for 7 days, when `tarn gc --yes` runs, then it no longer exists (`an_incremental_dir_untouched_for_seven_days_is_deleted`). Reworded evidence, see the EP-004 Changelog entry: an incremental directory carries no unit hash, so its evidence is its own last write (the directory and its session directories), which rustc makes on every compilation of that crate
+- [x] Given `TARN_GC_PAUSE_MS=5000` makes GC pause between the rename and the delete, when a cargo build takes the lock during the pause, then the directory is back under its original name after GC ends (`a_directory_renamed_aside_comes_back_when_a_build_takes_the_lock_during_the_pause`; the test takes `.cargo-build-lock` itself during the pause, with the lock call Cargo uses, so the timing is deterministic)
+- [x] Given a symlink or junction inside a build-dir, when GC runs, then no file outside the tarn root is deleted (`links_inside_a_build_dir_never_lead_gc_outside_the_tarn_root`: NTFS junctions in a stale unit, as a unit directory, and in an orphaned build-dir; `a_link_midway_down_a_build_dir_never_leads_gc_outside_the_tarn_root`: a junction at `debug/incremental`; `a_recorded_path_that_climbs_out_of_the_tarn_root_is_never_deleted`: a `-L dependency=` path holding `..`, both added in the EP-004 review)
+- [x] Given a deleted unit, when its worktree is built again, then the build exits 0 (`a_worktree_builds_again_after_gc_deleted_its_units`, real cargo 1.100.1: the app units are evicted, then `cargo run` prints the right value)
 
 #### US-018: Enforce the budget
 **Description:** As a developer, I want tarn to evict when over budget so that disk use stays bounded.
@@ -481,12 +483,12 @@ After this epic, accounted bytes stay within the budget without manual cleanup, 
 **Dependencies:** Blocked by US-016, US-017
 
 **Acceptance Criteria:**
-- [ ] Given accounted bytes above the budget, when `tarn gc --yes` runs, then it evicts units until accounted bytes are at or below 90% of the budget
-- [ ] Given candidates in idle and active worktrees, when evicting, then every unit of an idle worktree goes before any unit of an active worktree
-- [ ] Given two candidates with equal `last_referenced`, when ranked, then the one that frees more unshared bytes goes first
-- [ ] Given a unit referenced by the latest compilation of an active worktree, when evicting, then it is never chosen
-- [ ] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then it exits 1 with `error.code = "over_budget"`
-- [ ] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then the output includes the shortfall in bytes
+- [x] Given accounted bytes above the budget, when `tarn gc --yes` runs, then it evicts units until accounted bytes are at or below 90% of the budget (`over_budget_evicts_the_least_recently_referenced_units_down_to_ninety_percent`; `an_aside_left_outside_every_build_dir_does_not_count_toward_the_budget`, added in the EP-004 review)
+- [x] Given candidates in idle and active worktrees, when evicting, then every unit of an idle worktree goes before any unit of an active worktree (`every_unit_of_an_idle_worktree_goes_before_any_unit_of_an_active_one`)
+- [x] Given two candidates with equal `last_referenced`, when ranked, then the one that frees more unshared bytes goes first (`equal_last_references_evict_the_unit_that_frees_more_bytes_first`; without dedup every byte of a unit is unshared, EP-005 refines it)
+- [x] Given a unit referenced by the latest compilation of an active worktree, when evicting, then it is never chosen (`units_of_the_latest_compilation_of_an_active_worktree_are_never_evicted`)
+- [x] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then it exits 1 with `error.code = "over_budget"` (`all_candidates_busy_ends_over_budget_with_the_shortfall`)
+- [x] Given all candidates busy, when `tarn gc --yes --json` ends over budget, then the output includes the shortfall in bytes (`shortfall_bytes`)
 
 #### US-019: Opportunistic maintenance
 **Description:** As a developer, I want maintenance to run by itself during builds so that I never schedule anything.
@@ -495,12 +497,12 @@ After this epic, accounted bytes stay within the budget without manual cleanup, 
 **Dependencies:** Blocked by US-018
 
 **Acceptance Criteria:**
-- [ ] Given the last maintenance ended more than 10 minutes ago, when a wrapper invocation finishes, then one detached `tarn gc --auto` starts
-- [ ] Given a detached run is started, when the wrapper returns, then its exit code does not wait for that run
-- [ ] Given a maintenance run in progress, when another wrapper finishes, then no second run starts
-- [ ] Given a detached run on Windows, when the cargo process that triggered it exits, then the run continues to completion
-- [ ] Given a detached run on Windows, when it starts, then no console window appears
-- [ ] Given a failed `tarn gc --auto`, when `tarn status` runs, then it shows the failure time and error code
+- [x] Given the last maintenance ended more than 10 minutes ago, when a wrapper invocation finishes, then one detached `tarn gc --auto` starts (`tests/maintenance.rs`, `a_wrapper_finishing_after_the_interval_starts_one_detached_gc`; `a_fresh_stamp_starts_no_run`)
+- [x] Given a detached run is started, when the wrapper returns, then its exit code does not wait for that run (`the_wrapper_exits_without_waiting_for_the_detached_run`)
+- [x] Given a maintenance run in progress, when another wrapper finishes, then no second run starts (`no_second_run_starts_while_one_is_in_progress`: a real `tarn gc --auto` paused mid-run, then a held GC lock)
+- [x] Given a detached run on Windows, when the cargo process that triggered it exits, then the run continues to completion (`a_detached_run_outlives_the_cargo_process_that_triggered_it`, real cargo 1.100.1: cargo returns before the 15 s pause ends, and the run then deletes the orphan)
+- [x] Given a detached run on Windows, when it starts, then no console window appears (`maintenance::tests::detached_runs_have_no_console_window`: the detached child reports `GetConsoleWindow() == NULL`)
+- [x] Given a failed `tarn gc --auto`, when `tarn status` runs, then it shows the failure time and error code (`a_failed_auto_run_shows_its_time_and_code_in_status`)
 
 ---
 
@@ -812,3 +814,25 @@ Every macOS-specific story, gathered at the end of the plan on 2026-12-14 at the
   - Not fixed (non-blocking): that first `units.list` took 5.6 s against 1.0 s for later ones, so ingestion costs about 3.5 ms per record in the debug binary. EP-004's maintenance pass will usually ingest before an agent reads.
   - Still open for the owner: the ReFS liveness decision of the EP-002 review, and the implementation's departure that lets `units.list` rewrite fingerprint access times inside build-dirs, which the Files NOT to Modify list does not name.
   - Verified on Windows only.
+- 2026-12-14: EP-004 implemented (US-016 to US-019 in review):
+  - Departure (US-017): an incremental directory carries no unit hash, so its evidence is its own last write, the latest mtime of the directory and its child directories (`managed::incremental_evidence`); `explain` reads the same value.
+  - Departure (US-018): eviction runs in three tiers, orphaned build-dirs still within their grace, then idle worktrees, then active ones; within a tier the least recently referenced unit goes first, a unit without evidence before any other, and ties go to the unit with more bytes. "The latest compilation" of an active worktree means every unit whose `last_referenced` is at or after the worktree's `last_compilation`. Incremental directories are eviction candidates only in worktrees that are not active. Until EP-005, a unit's unshared bytes are its bytes.
+  - Departure (US-016, R2.2): a whole build-dir's locks are released before its rename, because Windows refuses to rename a directory holding an open file; the lock is then tried again on the renamed path, and a build that took it during the pause gets the directory back under its original name. A build-dir found busy is skipped for the whole pass. Asides left by an interrupted run (`.<name>.tarn-gc-<pid>`) are swept under the rule `interrupted-gc`.
+  - New environment variables: `TARN_NO_AUTO_GC` turns maintenance off (every test sandbox sets it), `TARN_GC_PAUSE_MS` stretches the gap between rename and recheck for tests. `tarn gc --auto` implies `--yes`. Only a wrapper call that records a compilation can start maintenance. `status` gains `last_maintenance_failure` (`at`, `code`, `message`), recorded only by `--auto` runs and cleared by the next success.
+  - Fixed (US-019), red then green: the first detached start used `std::process::Command`, whose child inherits every inheritable handle, including the pipe of whatever captured cargo's output. With `TARN_GC_PAUSE_MS=15000`, a `cargo build` run under captured output returned after 15.43 s, waiting for the collection. Marking the standard handles non-inheritable was not enough. The start now calls `CreateProcessW` with handle inheritance off, `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, and a retry without breakaway; `a_detached_run_outlives_the_cargo_process_that_triggered_it` passes.
+  - US-013's `not_implemented` criterion held "until EP-004": `methods_of_later_stories_are_not_implemented` is replaced by `every_method_is_implemented_once_gc_lands`.
+  - Not done: `explain` does not yet name over-budget eviction as a reason a unit was rebuilt.
+  - Definition of Done run: Paneflow at `944a4984e5cf62451e3c25d2d913712b193ace0f`, 20 copies extracted with `git archive` plus its prebuilt native libraries, outside the tarn repository; each built with `cargo build --locked --offline` under Paneflow's pinned toolchain (host default `cargo 1.100.1`) through the tarn debug binary with automatic maintenance on, then deleted, one after the other. `RUSTC_WRAPPER`, `CARGO_BUILD_BUILD_DIR` and `TARN_ROOT` came from the environment, so `~/.cargo/config.toml` stayed untouched. The first build accounted 7,736,878,412 bytes; the budget was set to 77,368,784,120 bytes, half of the 20 builds' total. All 20 builds exited 0, in 121 to 132 s each (19:01 to 19:45 UTC). `status` sampled every 10 s (208 samples) peaked at 79,136,987,253 accounted bytes, 102.3% of the budget, during a build; maintenance ran at 19:01, 19:11, 19:22, 19:33 and 19:44 and each deleted the orphaned build-dirs past their grace, leaving 39.7 to 43.9 GB right after the pass. The run never exceeded the budget at a maintenance pass, so over-budget eviction was exercised only by the `tests/gc.rs` suite. One deletion failed with `Accès refusé. (os error 5)` at 19:22 (`errors_total` 1, no `last_maintenance_failure`); the next pass removed that build-dir, and no aside was left. After an 11-minute wait, `status` reported 46,420,165,288 accounted bytes (60.0%) and 6 orphaned build-dirs, which no pass collected because only a wrapper call starts maintenance.
+  - R3.1 after the change: p50 overhead above the minimal passthrough wrapper is 0.36 ms on `rustc -vV` (5.87 ms against 5.51 ms) and 0.75 ms on a recorded compilation (6.87 ms against 6.12 ms), which now includes the stamp check.
+  - Open for the owner: the 10-minute interval does not bound growth between two passes; a fast stream of builds can exceed 110% of the budget before the next pass. Recommended: an adaptive interval, where each pass sets the stamp's age from the remaining headroom so the next pass comes sooner when little room is left. Still open from EP-002 and EP-003: the ReFS liveness decision.
+  - Verified on Windows only (R4.2).
+- 2026-12-15: EP-004 reviewed. US-016 to US-019 certified DONE; the epic stays IN_REVIEW because its Definition of Done has not been replayed in full on the final code:
+  - Fixed (US-017, R2.1), red then green: a `-L dependency=` or `--out-dir` path holding `..`, which a repository's `build.rustflags` can inject, was recorded as a unit, and `tarn gc --yes` deleted the directory it pointed to outside the tarn root (`a_recorded_path_that_climbs_out_of_the_tarn_root_is_never_deleted`). `managed::locate` now refuses such paths, `units.list` skips recorded units that are not plain relative paths, and the plan drops every deletion that does not sit lexically under `<tarn root>/build`.
+  - Fixed (US-017, R2.1), red then green: GC checked only the last component of a path for a link, so a junction midway (`debug/incremental` pointing to another drive) led it to delete stale directories in the link's target (`a_link_midway_down_a_build_dir_never_leads_gc_outside_the_tarn_root`). Every component between `<tarn root>/build` and the target is now checked without following links, at plan time and again before the rename; such paths are listed as `link`.
+  - Fixed (US-018), red then green: an aside left at the top level by an interrupted collection (`build/<xx>/.<id>.tarn-gc-<pid>`) is not part of accounted bytes, yet its size was subtracted from the projection, so a pass could evict nothing and report itself under budget while staying over it (`an_aside_left_outside_every_build_dir_does_not_count_toward_the_budget`). Its bytes still count in `freed_bytes`, not in `accounted_bytes`.
+  - Not fixed (Unix only, not verifiable on the primary machine): for an orphaned build-dir, GC releases Cargo's build lock before the rename, which Windows requires; on Linux and macOS a build that takes the lock in that window could fail. Holding the lock through the rename on Unix closes it. On NFS Cargo takes no lock at all, so GC cannot see a running build there; refusing GC on NFS is a decision for the owner.
+  - Not fixed (non-blocking): `explain` still does not name over-budget eviction.
+  - Definition of Done replay on the final code, interrupted: same setup as the implementation run (Paneflow at `944a4984e5cf62451e3c25d2d913712b193ace0f`, `cargo 1.100.0` pinned by Paneflow, debug tarn binary, `RUSTC_WRAPPER`, `CARGO_BUILD_BUILD_DIR` and `TARN_ROOT` from the environment, automatic maintenance on), with `CARGO_TARGET_DIR` set to a scratch directory so the owner's shared target-dir stayed untouched. First build accounted 7,739,007,666 bytes; budget 77,390,076,660 bytes. Builds 1 to 14 ran from 06:47 to 07:18 UTC (128 to 159 s each); maintenance passes at 06:47, 06:57 and 07:08; 121 `status` samples peaked at 70,696,368,173 bytes (91.4% of the budget); `errors_total` 0. Build 10 exited 101 after 20 s: `link.exe` returned "an unexpected error" with no message while linking a build script in its fresh build-dir, at 07:09:15, when no collection was running (the 07:08 pass ended at 07:08:19 and the next was not due before 07:18). The run was then stopped by the session because the machine ran low on memory, which also fits a transient linker failure. The criterion "every build exits 0" is therefore not proven on the final code; the implementation run (20 of 20 builds, peak 102.3%) predates the review's fixes.
+  - Gates after the last change: `cargo fmt --all --check`, `cargo clippy --all-targets --no-deps -- -D warnings`, `cargo test --all-targets` (12 test binaries, `tests/gc.rs` 17 tests, `tests/overhead.rs` 2 tests) pass. Verified on Windows only (R4.2).
+
+- 2026-12-16: Frozen. EP-004 to EP-007 (US-012, US-016 to US-029) are superseded by `tasks/bounded-artifacts/brief.md` and its `tasks.md`, which plan the work in waves of reviewable tasks. EP-004, reviewed above, becomes task T1, committed on `feat/t1-evidence-gc` and waiting for review; its Definition of Done replay, the Unix lock gap and `explain` for eviction become T2 to T4, and wave 1 continues with EP-005. Measurements from here on go into each task's notes (RULES.md R6.3, amended the same day). The status file is removed.
