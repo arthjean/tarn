@@ -4,7 +4,7 @@ tarn keeps Rust build artifacts correct and bounded across many git worktrees. I
 
 ## Rules
 
-Read [RULES.md](RULES.md) before any change, and cite its IDs. It wins over this file and over the PRD; change it only when @arthjean asks. This file holds what the code does not say: the commands, the traps, and why each boundary exists.
+Read [RULES.md](RULES.md) before any change, and cite its IDs. It wins over this file and over the plans under `tasks/`; change it only when @arthjean asks. This file holds what the code does not say: the commands, the traps, and why each boundary exists.
 
 ## Gates
 
@@ -16,12 +16,12 @@ cargo clippy --all-targets --no-deps -- -D warnings
 cargo test --all-targets
 ```
 
-- `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the task's commit message or the PRD Changelog.
+- `tests/hygiene.rs` enforces R6.1 and R6.3: put intent into names, types, and tests, and measurements into the task's commit message.
 - `tests/overhead.rs` times the wrapper against a minimal passthrough wrapper (R3.1), on a `rustc -vV` call, which records nothing, and on a recorded compilation whose root comes from the Cargo config, as in production. It stays in its own test binary, and a lock runs its two tests one at a time, so nothing competes for the CPU while it measures.
 
 ## Work plan
 
-Work is planned as a brief and numbered tasks in `tasks/bounded-artifacts/brief.md` and `tasks/bounded-artifacts/tasks.md`. The frozen `tasks/prd-tarn.md` records EP-001 to EP-004 and holds the evidence and spike reports the brief cites. A task's measurements, proof, and departures go into its commit message, and `tasks.md` keeps only its state; a spike's report there holds its setup, raw numbers, toolchain version, and verdict.
+Work is planned as a brief and numbered tasks under `tasks/`, which Git ignores: it stays on the machine where the work runs, beside the frozen `tasks/prd-tarn.md` that records EP-001 to EP-004 and the evidence the brief cites. A task's measurements, proof, and departures go into its commit message; a spike's report there holds its setup, raw numbers, toolchain version, and verdict.
 
 ## The wrapper path
 

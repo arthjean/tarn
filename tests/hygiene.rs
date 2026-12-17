@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const SKIPPED_ROOT_DIRS: [&str; 3] = [".git", "target", ".test-tmp"];
+const SKIPPED_ROOT_DIRS: [&str; 4] = [".git", "target", ".test-tmp", "tasks"];
 const DOCUMENT_EXTENSIONS: [&str; 6] = ["md", "markdown", "txt", "rst", "adoc", "org"];
 const SCRIPT_EXTENSIONS: [&str; 4] = ["sh", "bash", "ps1", "psm1"];
 const TOOL_DIRECTIVES: [&str; 3] = ["#!", "# shellcheck", "#Requires"];
@@ -267,16 +267,7 @@ fn is_document(relative: &str) -> bool {
 }
 
 fn is_allowed_document(relative: &str) -> bool {
-    relative == "RULES.md"
-        || matches!(file_name(relative), "AGENTS.md" | "CLAUDE.md")
-        || relative
-            .strip_prefix("tasks/prd-")
-            .is_some_and(|rest| rest.ends_with(".md") && !rest.contains('/'))
-        || relative.strip_prefix("tasks/").is_some_and(|rest| {
-            rest.split_once('/').is_some_and(|(feature, file)| {
-                !feature.is_empty() && matches!(file, "brief.md" | "tasks.md")
-            })
-        })
+    relative == "RULES.md" || matches!(file_name(relative), "AGENTS.md" | "CLAUDE.md")
 }
 
 #[test]
@@ -297,7 +288,7 @@ fn no_first_party_source_carries_a_comment() {
 }
 
 #[test]
-fn the_repository_holds_no_document_besides_the_rules_agent_guidance_and_plans() {
+fn the_repository_holds_no_document_besides_the_rules_and_agent_guidance() {
     let findings: Vec<String> = repository_files()
         .into_iter()
         .filter(|relative| is_document(relative) && !is_allowed_document(relative))
@@ -357,25 +348,14 @@ fn documents_are_recognized_and_allowed_files_are_spared() {
         "readme.md",
         "docs/x.sh",
         "src/notes.txt",
-        "tasks/sub/prd-x.md",
-        "tasks/gc/notes.md",
-        "tasks/gc/sub/brief.md",
-        "tasks//tasks.md",
+        "tasks/prd-tarn.md",
     ] {
         assert!(
             is_document(document) && !is_allowed_document(document),
             "{document}"
         );
     }
-    for allowed in [
-        "RULES.md",
-        "AGENTS.md",
-        "src/CLAUDE.md",
-        "tasks/prd-tarn.md",
-        "tasks/gc/brief.md",
-        "tasks/gc/tasks.md",
-    ] {
+    for allowed in ["RULES.md", "AGENTS.md", "src/CLAUDE.md"] {
         assert!(is_allowed_document(allowed), "{allowed}");
     }
-    assert!(!is_document("tasks/prd-tarn-status.json"));
 }

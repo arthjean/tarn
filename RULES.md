@@ -1,6 +1,6 @@
 # RULES.md
 
-Every change to tarn keeps these rules. They win over every other document in the repository, the PRD included. Cite the IDs in plans, reviews, and pull requests.
+Every change to tarn keeps these rules. They win over every other document, the plans under `tasks/` included. Cite the IDs in plans, reviews, and pull requests.
 
 ## 0. This file
 
@@ -26,7 +26,7 @@ Every change to tarn keeps these rules. They win over every other document in th
 ## 3. Responsiveness
 
 - **R3.1** The wrapper's p50 overhead stays at most 1 ms above a minimal passthrough wrapper measured in the same run, output hashing excluded. (`p50_overhead_of_rustc_vv_stays_at_the_process_floor`)
-- **R3.2** A performance or size claim rests on a measurement, recorded with its raw numbers and toolchain version in the PRD Changelog. Do not ship a number you did not measure.
+- **R3.2** A performance or size claim rests on a measurement, recorded with its raw numbers and toolchain version in the message of the task's commit. Do not ship a number you did not measure.
 
 ## 4. Platforms
 
@@ -42,7 +42,7 @@ Every change to tarn keeps these rules. They win over every other document in th
 
 - **R6.1** First-party Rust, shell, PowerShell, and TOML carry no comments and no doc comments: no `//`, `/* */`, `///`, `//!`, or `#` comment, `SAFETY` notes included. Only what a tool reads stays: shebangs, `# shellcheck` directives, `#Requires`, and generator headers. Intent goes into names, types, and tests. (`no_first_party_source_carries_a_comment`)
 - **R6.2** CLI help text is product output, not documentation: it goes through `#[command(about = ...)]` and `#[arg(help = ...)]`, never through doc comments, which clap derive would turn into help. The same holds for the skill guide and the API descriptions tarn prints.
-- **R6.3** The repository holds no documentation: no README, no `docs/`, no rustdoc pages, no guide, design note, or spike report. The only prose files are this file, agent guidance files, the PRD under `tasks/` with its status tracker, and the brief and task list of each feature planned as tasks (`tasks/<feature>/brief.md` and `tasks/<feature>/tasks.md`). Measurements, spike verdicts, and decisions go into the PRD Changelog or the message of the task's commit. (`the_repository_holds_no_document_besides_the_rules_agent_guidance_and_plans`)
+- **R6.3** The repository holds no documentation: no README, no `docs/`, no rustdoc pages, no guide, design note, or spike report. The only prose files are this file and agent guidance files. Plans (the PRD, briefs, and task lists) live under `tasks/`, which Git ignores, so they never enter the repository. Measurements, spike verdicts, and decisions go into the message of the task's commit. (`the_repository_holds_no_document_besides_the_rules_and_agent_guidance`)
 - **R6.4** `cargo fmt --all --check` and `cargo clippy --all-targets --no-deps -- -D warnings` are clean. The lint policy in `Cargo.toml` and `clippy.toml` is only tightened, never loosened.
 
 ## 7. Tests
